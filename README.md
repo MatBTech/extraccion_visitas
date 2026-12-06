@@ -67,8 +67,9 @@ Después indica cuántos PDFs encontró y deja elegir entre procesar **todos** o
 - `<MUNICIPIO>\<ID>_<SEDE>\` con las actas renombradas como `TIPO_ID_NOMBRESEDE_DD-MM-YYYY.pdf` (por ejemplo `VISITA_155_QUEBRADONA_01-06-2026.pdf`; si dos coinciden en nombre se añade `_2`, `_3`…), `EQUIPOS_<ID>.xlsx` e `INFORME_<ID>.txt` (ver [Equipos](#equipos-alcance--entrega)).
 - `REPORTE_GENERAL.xlsx`, generado al terminar, con las pestañas **Resumen** (una fila por sede: actas, acta base, equipos, cambios de serial y qué revisar), **Todos** (los equipos de todas las sedes en una tabla con filtros), **Sin clasificar** (PDFs que no son actas, duplicados o ilegibles) y **una pestaña por sede**. Si el reporte está abierto en Excel, se guarda una copia con la fecha en el nombre.
 
-- Las actas renombradas como `TIPO_ID_NOMBRESEDE_DD-MM-YYYY.pdf` (por ejemplo `VISITA_155_QUEBRADONA_01-06-2026.pdf`). Si dos coinciden en nombre se añade `_2`, `_3`…
-- `EQUIPOS_<ID>.xlsx` e `INFORME_<ID>.txt` (ver [Equipos](#equipos-alcance--entrega)).
+- `CONSOLIDADO_EQUIPOS.xlsx`: los `EQUIPOS_<ID>.xlsx` de todas las sedes en uno solo, con las mismas hojas (Final, Equipos, Cambios de serial, Observaciones) y una sede debajo de otra.
+
+Los archivos originales no se modifican. Los PDFs que estén dentro de `Descargas\reportes` nunca se leen, aunque elijas una carpeta que la contenga.
 
 ### Cómo identifica cada acta
 
@@ -153,6 +154,30 @@ En `EQUIPOS_<ID>.xlsx` todas las hojas empiezan con **ID** (de la carpeta: `0155
 
 Las actas escaneadas necesitan Tesseract (OCR) con el idioma español; sin él quedan fuera y se avisa en el log.
 Las páginas escaneadas de cabeza o de lado se enderezan solas antes de leerlas. Ver [Instalación](#instalación).
+
+## Actualizaciones automáticas
+
+`file.bat` arranca `launcher.py`. Este ejecuta `updater.py` y luego la aplicación (`local/extraer_local.py`). No hace falta Git ni una cuenta de GitHub.
+
+1. Consulta la última **Release** publicada en `github.com/MatBTech/extraccion_visitas` (HTTPS, sin credenciales). Si su tag coincide con el de `version.json`, arranca directo.
+2. Si hay una versión nueva, descarga el zip del commit exacto de ese tag. Antes de tocar nada, comprueba que el zip sea de ese commit, que esté íntegro, que no tenga rutas fuera de la carpeta y que todos los `.py` compilen.
+3. Reemplaza **solo los archivos que cambiaron**, guarda una copia de los anteriores en `.update/respaldo/` y anota la operación en `.update/pendiente.json`. Si algo falla (archivo bloqueado, error de `pip`), restaura la versión anterior. Si el proceso se corta, la restaura en el siguiente arranque.
+4. Si cambió `requirements.txt`, instala las librerías nuevas.
+5. Sin internet, si GitHub no responde o si la versión no es válida, abre la versión instalada.
+
+Nunca se escriben ni se borran: `.venv/`, `tessdata/`, `logs/`, `EXTRACCION_ACTAS/`, `.env`, `config.json`, `version.json` ni `.update/`. Si una versión deja de incluir un archivo, el archivo local tampoco se borra.
+
+- **Desactivar** en un equipo: crea `config.json` con `{"actualizar_automaticamente": false}`.
+- Una carpeta con `.git` (copia de desarrollo) nunca se actualiza sola.
+- Las instalaciones anteriores a este sistema no tienen `launcher.py`: cópiales esta versión una vez y a partir de ahí se actualizan solas.
+
+### Publicar una versión
+
+1. Sube los cambios a `main` y comprueba que las pruebas pasan.
+2. En GitHub: **Releases → Draft a new release → Choose a tag**, escribe un tag nuevo (por ejemplo `v1.2.0`) sobre `main` y pulsa **Publish release**.
+   También desde la consola: `git tag v1.2.0` + `git push origin v1.2.0`, y después crear la Release de ese tag en GitHub.
+
+Solo cuentan las Releases publicadas: un tag sin Release, un borrador (*draft*) o una *pre-release* no se distribuyen. Sirven para probar antes. Cada tag debe ser nuevo: el actualizador compara el nombre del tag, no la fecha. No publiques `config.json` ni datos en el repositorio.
 
 ## Pruebas
 

@@ -5,3 +5,6 @@ EXTRACCION_ACTAS/
 logs/
 .venv/
 tessdata/
+.update/
+version.json
+config.json

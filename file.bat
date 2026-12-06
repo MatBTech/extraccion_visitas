@@ -9,7 +9,7 @@ title Extraccion de actas
 cd /d "%~dp0"
 
 set "PYTHON=.venv\Scripts\python.exe"
-set "SCRIPT=local\extraer_local.py"
+set "SCRIPT=launcher.py"
 set "TESSDATA=%~dp0tessdata"
 set "WINGET=winget install -e --source winget --silent --accept-package-agreements --accept-source-agreements"
 
@@ -89,7 +89,10 @@ REM ==========================================
 echo [INFO] Iniciando extraccion...
 echo.
 
-"%PYTHON%" "%SCRIPT%"
+REM Llamada y goto en una sola linea: si la actualizacion reemplaza este .bat, cmd no sigue
+REM leyendo el archivo viejo a mitad; goto busca la etiqueta en el archivo nuevo (no renombrar :resultado).
+"%PYTHON%" "%SCRIPT%" & goto :resultado
+:resultado
 set "EXIT_CODE=%ERRORLEVEL%"
 
 if not "%EXIT_CODE%"=="0" (
