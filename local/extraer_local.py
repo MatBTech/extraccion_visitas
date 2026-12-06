@@ -103,48 +103,31 @@ def pedir_cantidad(pendientes: int) -> int:
     return int(r)
 
 
+def escribir_consolidado(salida: Path) -> Path | None:
+    """Une los EQUIPOS_<id>.xlsx de todas las sedes (mismas hojas, una sede debajo de otra)."""
+    from core.equipos import excel_consolidado
+
+    libros = sorted(salida.rglob("EQUIPOS_*.xlsx"))
+    if not libros:
+        return None
+    destino = salida / "CONSOLIDADO_EQUIPOS.xlsx"
+    try:
+        destino.write_bytes(excel_consolidado([p.read_bytes() for p in libros]))
+    except Exception:  # noqa: BLE001 — los Excel por sede y el reporte general ya quedaron escritos
+        log.exception("No se pudo escribir el consolidado %s", destino)
+        return None
+    log.info("Consolidado de %d sedes en %s", len(libros), destino)
+    return destino
+
+
 def main() -> None:
     archivo_log = configurar_logging()
     inicio = time.perf_counter()
     log.info("Inicio. Log detallado en: %s", archivo_log)
     log.debug("Python %s | ejecutable %s", sys.version.split()[0], sys.executable)
     # Se importan aquí para que una dependencia faltante quede registrada en el log.
-    from core.fuentes import FuenteLocal
-    from core.proceso import cargar_reglas, escribir_local, procesar
-    from core.texto import parsear_sede
-
-    try:
-        entrada = input("Ruta de la carpeta (ubicación con sedes o una sede): ")
-    except (EOFError, KeyboardInterrupt):
-        print("\nCancelado.")
-        sys.exit(1)
-    ruta = Path(entrada.strip().strip('"')).expanduser()
-    log.info("Ruta ingresada: %s", ruta)
-    if not ruta.is_dir():
-        log.error("La ruta no existe o no es una carpeta: %s", ruta)
-        print("La ruta no existe o no es una carpeta.")
-        sys.exit(1)
-
-    fuente = FuenteLocal(ruta)
-    if info := parsear_sede(ruta.name):
-        sedes = [(info, ruta)]
-    else:
-        try:
-            sedes = [(i, p) for p in sorted(ruta.iterdir()) if p.is_dir() and (i := parsear_sede(p.name))]
-        except OSError as e:
-            log.exception("No se pudo listar %s", ruta)
-            print(f"No se pudo leer la carpeta: {e}")
-            sys.exit(1)
-
-    if not sedes:
-        # El ID de la sede sale del nombre de la carpeta; sin él no se pueden reconocer las actas.
-        log.error("Sin sedes válidas en %s", ruta)
-        print("No encontré carpetas con formato NNNN-SEDENNN-MUNICIPIO-NOMBRE.")
-        sys.exit(1)
-    for (info, r) in sedes:
-        if info["estandar"] != r.name:
-            log.warning("Nombre no estándar: '%s' -> se procesa como '%s'", r.name, info["estandar"])
-    log.info("Sedes a procesar: %d", len(sedes))
+    from core.masivo import Estado, Municipios, buscar_pdfs, procesar_pdf, reorganizar
+    from core.proceso import cargar_reglas
 
     try:
         reglas = cargar_reglas(RAIZ / "reglas.json")
@@ -152,52 +135,63 @@ def main() -> None:
         log.error("Error en las reglas: %s", e)
         sys.exit(1)
 
-    log.info("Reglas cargadas: %d ubicaciones", len(reglas["ubicaciones"]))
-    log.info("Procesando...")
-    # Una carpeta nueva por extracción: las anteriores quedan como historial y nada se sobrescribe.
-    carpeta = f"EXTRACCION_ACTAS_{dt.datetime.now():%d-%m-%Y_%H-%M-%S}"
-    # shortcut: temporal para pruebas masivas desde la nube; los resultados (archivos gubernamentales) van a
-    # Descargas/reportes/<sede> de este equipo y no a la carpeta original. Volver a ruta_sede / carpeta al terminar.
-    reportes = Path.home() / "Downloads" / "reportes"
-    errores_escritura = {}
-    resultados = []
-    # Cada sede se escribe al terminarla: con cientos de sedes, un corte no pierde lo ya hecho.
-    for n, (info, ruta_sede) in enumerate(sedes, 1):
-        try:
-            [r] = procesar(fuente, [(info, ruta_sede)], reglas)
-        except KeyboardInterrupt:
-            log.warning("Cancelado por el usuario en la sede %d de %d; las anteriores ya quedaron escritas.",
-                        n, len(sedes))
-            sys.exit(130)
-        resultados.append(r)
-        if r.error:
-            continue
-        # Una sede bloqueada (archivo abierto, OneDrive, permisos) no impide escribir las demás.
-        try:
-            destino = reportes / ruta_sede.name / carpeta
-            escribir_local(r, destino)
-            log.info("[%d/%d] Sede %s escrita en %s", n, len(sedes), r.info["id"], destino)
-        except OSError as e:
-            log.exception("No se pudo escribir la sede %s", r.info["id"])
-            errores_escritura[r.info["id"]] = f"no se pudo escribir en {reportes / ruta_sede.name}: {e}"
-        r.archivos = []  # libera los PDF de memoria; el resumen solo usa filas y log
+    print("\n==========================================")
+    print("   EXTRACCIÓN DE ACTAS")
+    print("==========================================")
+    carpeta = pedir_carpeta()
+    # Cada ejecución empieza desde cero en una carpeta nueva: las anteriores quedan como historial.
+    salida = REPORTES / f"EXTRACCION_{dt.datetime.now():%d-%m-%Y_%H-%M-%S}"
+    estado = Estado(salida)
+    print("\nBuscando PDFs...")
+    todos, pendientes = buscar_pdfs(carpeta, estado, excluir=REPORTES)
+    print(f"  PDFs encontrados: {len(todos)}")
+    if not todos:
+        print("  No hay PDFs en esa carpeta.")
+        shutil.rmtree(salida, ignore_errors=True)
+        sys.exit(1)
 
-    print("\nResumen:")
-    for r in resultados:
-        if r.error:
-            print(f"  ID {r.info['id']}: ERROR - {r.error}")
-        elif r.info["id"] in errores_escritura:
-            print(f"  ID {r.info['id']}: ERROR - {errores_escritura[r.info['id']]}")
-        else:
-            avisos = sum(1 for linea in r.log if "ERROR en la ubicación" in linea)
-            extra = f" ({avisos} ubicaciones con error, ver {archivo_log.name})" if avisos else ""
-            print(f"  ID {r.info['id']}: {len(r.filas)} actas encontradas{extra}")
-    print(f"\nResultados en {reportes}\\<sede>\\{carpeta}")
-    hubo_error = bool(errores_escritura or any(r.error for r in resultados))
-    log.info("Fin en %.1f s. Sedes: %d, actas: %d, con error: %s. Log: %s",
-             time.perf_counter() - inicio, len(resultados), sum(len(r.filas) for r in resultados),
-             "SÍ" if hubo_error else "no", archivo_log)
-    if hubo_error:
+    municipios = Municipios(reglas.get("municipios", []), reglas.get("alias_municipios"))
+    errores, hechos, t0 = 0, 0, time.perf_counter()
+    detenido = False
+    # Por tandas dentro de la misma ejecución: se procesa una parte y se decide si seguir o terminar.
+    while pendientes and not detenido:
+        cantidad = pedir_cantidad(len(pendientes))
+        lote, pendientes = pendientes[:cantidad], pendientes[cantidad:]
+        print(f"\nProcesando {len(lote)} PDFs (Ctrl+C para detener y generar el reporte con lo ya hecho)...")
+        for i, pdf in enumerate(lote, 1):
+            try:
+                procesar_pdf(pdf, carpeta, estado, municipios)
+            except KeyboardInterrupt:
+                print(f"\nDetenido por el usuario en el PDF {i} de {len(lote)}.")
+                pendientes = lote[i - 1:] + pendientes
+                detenido = True
+                break
+            except Exception as e:  # noqa: BLE001 - un PDF con problemas no detiene los demás
+                errores += 1
+                log.exception("No se pudo procesar %s", pdf)
+                print(f"  [ERROR] {pdf.name}: {e}")
+            hechos += 1
+            prom = (time.perf_counter() - t0) / hechos
+            log.info("[%d/%d] %s (%.1f s por PDF, faltan ~%.0f min en esta tanda)", i, len(lote), pdf.name,
+                     prom, prom * (len(lote) - i) / 60)
+        if pendientes and not detenido:
+            op = elegir(f"Procesados {len(todos) - len(pendientes)} de {len(todos)}. Quedan {len(pendientes)}.",
+                        ["Continuar con los siguientes", "Terminar y generar el reporte con lo procesado"])
+            detenido = op == 2
+
+    print("\nOrganizando carpetas por municipio y sede y generando el reporte general...")
+    res = reorganizar(estado, reglas)
+    shutil.rmtree(estado.dir, ignore_errors=True)  # registro interno de esta ejecución: ya no hace falta
+    consolidado = escribir_consolidado(salida)
+    print(f"\nListo. Sedes: {res['sedes']} | PDFs procesados: {len(todos) - len(pendientes)} de {len(todos)}")
+    print(f"  Carpeta de resultados: {salida}")
+    print(f"  Reporte general:       {res['reporte']}")
+    if consolidado:
+        print(f"  Consolidado de equipos: {consolidado}")
+    if pendientes:
+        print(f"  Quedaron {len(pendientes)} PDFs sin procesar (no están en el reporte).")
+    log.info("Fin en %.1f s. Errores: %d. Log: %s", time.perf_counter() - inicio, errores, archivo_log)
+    if errores:
         sys.exit(1)
 
 
