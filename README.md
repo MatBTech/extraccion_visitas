@@ -67,7 +67,8 @@ Después indica cuántos PDFs encontró y deja elegir entre procesar **todos** o
 - `<MUNICIPIO>\<ID>_<SEDE>\` con las actas renombradas como `TIPO_ID_NOMBRESEDE_DD-MM-YYYY.pdf` (por ejemplo `VISITA_155_QUEBRADONA_01-06-2026.pdf`; si dos coinciden en nombre se añade `_2`, `_3`…), `EQUIPOS_<ID>.xlsx` e `INFORME_<ID>.txt` (ver [Equipos](#equipos-alcance--entrega)).
 - `REPORTE_GENERAL.xlsx`, generado al terminar, con las pestañas **Resumen** (una fila por sede: actas, acta base, equipos, cambios de serial y qué revisar), **Todos** (los equipos de todas las sedes en una tabla con filtros), **Sin clasificar** (PDFs que no son actas, duplicados o ilegibles) y **una pestaña por sede**. Si el reporte está abierto en Excel, se guarda una copia con la fecha en el nombre.
 
-Los archivos originales no se modifican. Los PDFs que estén dentro de `Descargas\reportes` nunca se leen, aunque elijas una carpeta que la contenga.
+- Las actas renombradas como `TIPO_ID_NOMBRESEDE_DD-MM-YYYY.pdf` (por ejemplo `VISITA_155_QUEBRADONA_01-06-2026.pdf`). Si dos coinciden en nombre se añade `_2`, `_3`…
+- `EQUIPOS_<ID>.xlsx` e `INFORME_<ID>.txt` (ver [Equipos](#equipos-alcance--entrega)).
 
 ### Cómo identifica cada acta
 
