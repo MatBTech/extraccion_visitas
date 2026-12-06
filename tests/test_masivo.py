@@ -1,0 +1,153 @@
+"""Pruebas del modo masivo (PDFs sueltos de varias sedes y municipios)."""
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+RAIZ = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(RAIZ))
+
+from core.masivo import (Estado, Municipios, buscar_pdfs, id_desde_nombre, procesar_pdf,  # noqa: E402
+                         reorganizar, sede_desde_texto)
+from core.proceso import cargar_reglas  # noqa: E402
+
+REGLAS = cargar_reglas(RAIZ / "reglas.json")
+MUNICIPIOS = Municipios(REGLAS["municipios"], REGLAS["alias_municipios"])
+
+ALCANCE_155 = """ACTA DE ALCANCE: INSTALACION SERVICIO DE INTERNET SEDE EDUCATIVA
+CONTRATO 24IA151F1473 DE 2024 - 2026
+FECHA
+06/02/2026
+MUNICIPIO
+SAN RAFAEL
+Se realizo: Instalacion del Servicio de Internet
+NOMBRE INSTITUCION O SEDE EDUCATIVA QUEBRADONA
+NOMBRE COMPLETO REPRESENTANTE
+con su serial (si aplica): Nombre Marca Serial Cantidad
+Router Mikrotik HF509772NNG/337/r4 1
+AP Outdoor Cambium WBBH01CZQ0BZ 1
+NOMBRE DE LA RED (Interna): GOBANT
+OBSERVACIONES: sin novedad
+"""
+VISITA_155 = """FORMATO ACTA DE VISITA
+FECHA 01/06/2026 SUBREGION ORIENTE
+MUNICIPIO San Rafael (Oriente)
+NOMBRE DEL ESTABLECIMIENTO QUEBRADONA
+ACTIVIDAD TECNICA CAMBIO DE ROUTER CODIGO DANE 205667000271
+OBSERVACIONES: Router Mikrotik sale HF509772NNG/337/r4 entra HF999999ABC/111/r4
+Nota: fin
+"""
+ALCANCE_20 = """ACTA DE ALCANCE: INSTALACION SERVICIO DE INTERNET SEDE EDUCATIVA
+FECHA
+10/03/2026
+MUNICIPIO
+GUATAPE
+NOMBRE INSTITUCION O SEDE EDUCATIVA CENTRO
+NOMBRE COMPLETO REPRESENTANTE
+con su serial (si aplica): Nombre Marca Serial Cantidad
+Router Mikrotik HX111111AAA/222/r4 1
+NOMBRE DE LA RED (Interna): GOBANT
+"""
+ENTREGA_20 = ALCANCE_20.replace("ACTA DE ALCANCE", "ACTA DE ENTREGA").replace("10/03/2026", "05/01/2026") \
+    .replace("GUATAPE", "Guatapé (Oriente)")
+
+
+def _pdf(ruta: Path, texto: str) -> None:
+    import fitz
+
+    doc = fitz.open()
+    doc.new_page().insert_textbox(fitz.Rect(40, 40, 560, 800), texto, fontsize=9)
+    doc.save(ruta)
+
+
+class TestLectura(unittest.TestCase):
+    def test_municipio_sin_duplicar_por_detalles(self):
+        for leido in ("SAN RAFAEL\nSe realizó", "San Rafael (Oriente)", "SAN_RAFAEL", "SAN RAFAFL", "san rafael."):
+            self.assertEqual(MUNICIPIOS.reconocer(leido), "San Rafael", leido)
+        self.assertEqual(MUNICIPIOS.reconocer("SANTUARIO"), "El Santuario")
+        self.assertEqual(MUNICIPIOS.reconocer("CAROLINA"), "Carolina del Príncipe")
+        self.assertEqual(MUNICIPIOS.reconocer("SAN PEDRO DE URABA NOMBRE"), "San Pedro de Urabá")
+        self.assertEqual(MUNICIPIOS.reconocer("GUATAPE"), "Guatapé")
+        self.assertIsNone(MUNICIPIOS.reconocer("BOGOTA"))
+
+    def test_municipio_desde_el_texto_del_acta(self):
+        self.assertEqual(MUNICIPIOS.desde_texto(ALCANCE_155), ("San Rafael", True))
+        self.assertEqual(MUNICIPIOS.desde_texto("MUNICIPIO\nPUEBLO NUEVO\nSe realizó"), ("PUEBLO NUEVO", False))
+
+    def test_id_desde_el_nombre_del_archivo(self):
+        self.assertEqual(id_desde_nombre("ACTA_ALCANCE_ID#155.pdf"), "155")
+        self.assertEqual(id_desde_nombre("FORMATO ACTA_VISITA - NUEVAS CONEXIONES V4 ID155(1).pdf"), "155")
+        self.assertEqual(id_desde_nombre("ACTA_VISITA_155 (1) (1).pdf"), "155")
+        self.assertEqual(id_desde_nombre("ACTA_VISITA_01_06_2026.pdf"), "")  # una fecha no es el ID
+
+    def test_sede_desde_el_texto(self):
+        self.assertEqual(sede_desde_texto(ALCANCE_155), "QUEBRADONA")
+        self.assertEqual(sede_desde_texto(VISITA_155), "QUEBRADONA")
+
+
+class TestMasivo(unittest.TestCase):
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.tmp = Path(self._tmp.name)
+        self.entrada = self.tmp / "entrada"
+        self.salida = self.tmp / "reportes"
+        self.entrada.mkdir()
+        _pdf(self.entrada / "ACTA_ALCANCE_ID#155.pdf", ALCANCE_155)
+        _pdf(self.entrada / "ACTA_VISITA_QUEBRADONA.pdf", VISITA_155)       # sin ID: se une por municipio+sede
+        _pdf(self.entrada / "ACTA_ALCANCE_ID20.pdf", ALCANCE_20)
+        _pdf(self.entrada / "ACTA_DE_ENTREGA_ID_20.pdf", ENTREGA_20)         # 'Guatapé (Oriente)' = 'GUATAPE'
+        _pdf(self.entrada / "certificado RETIE.pdf", "Certificado de producto RETIE para cables y tuberia")
+        (self.entrada / "copia").mkdir()
+        (self.entrada / "copia" / "ACTA_ALCANCE_ID#155 (1).pdf").write_bytes(
+            (self.entrada / "ACTA_ALCANCE_ID#155.pdf").read_bytes())
+
+    def tearDown(self):
+        self._tmp.cleanup()
+
+    def _procesar(self, cuantos=None):
+        estado = Estado(self.salida)  # nuevo cada vez: simula otra ejecución que lee el estado guardado
+        _, pendientes = buscar_pdfs(self.entrada, estado)
+        for pdf in pendientes[:cuantos]:
+            procesar_pdf(pdf, self.entrada, estado, MUNICIPIOS)
+        return estado, reorganizar(estado, REGLAS)
+
+    def test_por_partes_continua_y_organiza_por_municipio_y_sede(self):
+        estado, _ = self._procesar(cuantos=2)  # primera tanda (o un corte tras 2 PDFs)
+        self.assertEqual(len(buscar_pdfs(self.entrada, Estado(self.salida))[1]), 4)
+        estado, res = self._procesar()        # continúa solo con los que faltan
+        self.assertEqual(buscar_pdfs(self.entrada, Estado(self.salida))[1], [])
+        self.assertEqual(res["sedes"], 2)
+
+        sede155 = self.salida / "SAN_RAFAEL" / "155_QUEBRADONA"
+        sede20 = self.salida / "GUATAPE" / "20_CENTRO"
+        self.assertEqual(sorted(p.name for p in self.salida.iterdir()),
+                         ["GUATAPE", "REPORTE_GENERAL.xlsx", "SAN_RAFAEL", "_estado"])
+        self.assertEqual(sorted(p.name for p in sede155.iterdir()), [
+            "ALCANCE_155_QUEBRADONA_06-02-2026.pdf", "EQUIPOS_155.xlsx", "INFORME_155.txt",
+            "VISITA_155_QUEBRADONA_01-06-2026.pdf"])
+        self.assertIn("EQUIPOS_20.xlsx", {p.name for p in sede20.iterdir()})
+        self.assertEqual(list((self.salida / "_estado" / "pdfs").iterdir()), [])  # todo quedó en su sede
+
+        from openpyxl import load_workbook
+        libro = load_workbook(res["reporte"])
+        self.assertEqual(libro.sheetnames, ["Resumen", "Todos", "Sin clasificar", "20 CENTRO", "155 QUEBRADONA"])
+        resumen = {f[1]: f for f in libro["Resumen"].iter_rows(min_row=2, values_only=True)}
+        self.assertEqual(resumen["155"][:3], ("San Rafael", "155", "QUEBRADONA"))
+        self.assertEqual(resumen["20"][:7], ("Guatapé", "20", "CENTRO", "GUATAPE\\20_CENTRO", 1, 1, 0))
+        # El cambio de router de la visita se refleja en la sede 155.
+        todos = list(libro["Todos"].iter_rows(min_row=2, values_only=True))
+        self.assertIn(("San Rafael", "155", "QUEBRADONA", "Router", "Mikrotik"), [f[:5] for f in todos])
+        router = next(f for f in todos if f[1] == "155" and f[3] == "Router")
+        self.assertEqual(router[7], "HF999999ABC/111/R4")  # serial actual tras la visita
+        sin = {Path(f[0]).name: f[1] for f in libro["Sin clasificar"].iter_rows(min_row=2, values_only=True)}
+        self.assertEqual(sin, {"certificado RETIE.pdf": "NO_ES_ACTA", "ACTA_ALCANCE_ID#155 (1).pdf": "DUPLICADO"})
+
+    def test_volver_a_ejecutar_no_duplica_ni_mueve(self):
+        self._procesar()
+        antes = sorted(p.relative_to(self.salida) for p in self.salida.rglob("*.pdf"))
+        self._procesar()
+        self.assertEqual(sorted(p.relative_to(self.salida) for p in self.salida.rglob("*.pdf")), antes)
+
+
+if __name__ == "__main__":
+    unittest.main()

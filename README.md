@@ -50,23 +50,31 @@ El programa busca `tesseract.exe` en `C:\Program Files\Tesseract-OCR\` y en `%LO
 .venv\Scripts\python.exe local\extraer_local.py
 ```
 
-El programa pide una ruta (puedes pegarla con comillas o sin ellas):
+El programa pide **una sola cosa: la carpeta** (se puede pegar con comillas o sin ellas). Da igual cómo esté organizada, se detecta sola:
 
-- **Una ubicación con varias sedes:** procesa todas las subcarpetas con nombre de sede.
-- **Una sola sede:** procesa solo esa.
+- PDFs sueltos de muchas sedes y municipios (con o sin subcarpetas);
+- una ubicación con carpetas de sede `NNNN-SEDENNN-MUNICIPIO-NOMBRE`;
+- una sola carpeta de sede.
 
-Las carpetas de sede deben llamarse `NNNN-SEDENNN-MUNICIPIO-NOMBRE` (por ejemplo `0155-SEDE155-…`). El ID de la sede sale de ese nombre; si ninguna carpeta lo cumple, el programa termina con un error. Los nombres que no siguen el formato exacto pero se pueden interpretar se procesan igual y quedan con un aviso en el log.
+Después indica cuántos PDFs encontró y deja elegir entre procesar **todos** o **solo una parte**. Tras cada parte pregunta si **continuar con los siguientes** o **terminar y generar el reporte**. Ctrl+C detiene el proceso y genera el reporte con lo ya hecho. Cada PDF muestra el promedio y el tiempo restante estimado; lo más lento es el OCR de las actas escaneadas.
+
+**Cada ejecución empieza desde cero:** no arrastra nada de ejecuciones anteriores.
 
 ### Qué genera
 
-**Temporal (pruebas masivas):** no se escribe nada en la carpeta original. Por cada sede se crea `Descargas\reportes\<sede>\EXTRACCION_ACTAS_<DD-MM-YYYY_HH-MM-SS>` en el equipo donde se ejecuta, una por cada ejecución: las anteriores no se tocan y quedan como historial. Contiene:
+**Temporal (pruebas masivas):** no se escribe nada en la carpeta original. Cada ejecución crea una carpeta nueva `Descargas\reportes\EXTRACCION_<DD-MM-YYYY_HH-MM-SS>` en el equipo donde se ejecuta. Las anteriores no se tocan y quedan como historial. Contiene:
 
-- Las actas renombradas como `TIPO_ID_NOMBRESEDE_DD-MM-YYYY.pdf` (por ejemplo `VISITA_155_QUEBRADONA_01-06-2026.pdf`). Si dos coinciden en nombre se añade `_2`, `_3`…
-- `EQUIPOS_<ID>.xlsx` e `INFORME_<ID>.txt` (ver [Equipos](#equipos-alcance--entrega)).
+- `<MUNICIPIO>\<ID>_<SEDE>\` con las actas renombradas como `TIPO_ID_NOMBRESEDE_DD-MM-YYYY.pdf` (por ejemplo `VISITA_155_QUEBRADONA_01-06-2026.pdf`; si dos coinciden en nombre se añade `_2`, `_3`…), `EQUIPOS_<ID>.xlsx` e `INFORME_<ID>.txt` (ver [Equipos](#equipos-alcance--entrega)).
+- `REPORTE_GENERAL.xlsx`, generado al terminar, con las pestañas **Resumen** (una fila por sede: actas, acta base, equipos, cambios de serial y qué revisar), **Todos** (los equipos de todas las sedes en una tabla con filtros), **Sin clasificar** (PDFs que no son actas, duplicados o ilegibles) y **una pestaña por sede**. Si el reporte está abierto en Excel, se guarda una copia con la fecha en el nombre.
 
-Los archivos originales no se modifican.
+Los archivos originales no se modifican. Los PDFs que estén dentro de `Descargas\reportes` nunca se leen, aunque elijas una carpeta que la contenga.
 
-Al terminar se muestra un resumen por sede (actas encontradas o error). Si una sede no se puede escribir (archivo abierto, OneDrive sincronizando, permisos), las demás se escriben igual.
+### Cómo identifica cada acta
+
+- **Qué lee de cada PDF:** el **tipo** sale del nombre (`ACTA_ALCANCE…`, `ACTA_VISITA…`) o, si no, del título del PDF. El **ID** sale del nombre del archivo (`ID#155`, `ID155`, `ACTA_VISITA_155`) o de la carpeta de sede en la que esté, porque no aparece dentro del PDF. El **municipio** y la **sede** salen del contenido (`MUNICIPIO …`, `NOMBRE INSTITUCIÓN O SEDE EDUCATIVA …`, `NOMBRE DEL ESTABLECIMIENTO …`) o, si no, de la carpeta de sede. La **fecha** sale como en el resto del programa.
+- **Municipios sin duplicar:** el municipio leído se compara con la lista oficial de los 125 municipios de Antioquia (`municipios` y `alias_municipios` en `reglas.json`). Da igual que venga con o sin tildes, en mayúsculas, con `(ORIENTE)` o con errores pequeños del OCR: `San Rafael`, `SAN RAFAEL (ORIENTE)` y `SAN RAFAFL` van a la misma carpeta. Si un municipio no está en la lista, se conserva tal como se leyó, los parecidos se unen y la sede queda marcada para revisar.
+- **Actas sin ID:** se asignan a la sede de otra acta con el mismo código DANE, o con el mismo municipio y nombre de sede (solo si ese nombre corresponde a un único ID). Si no, van a `<MUNICIPIO>\SIN_ID_<SEDE>`.
+- **Tipo de cada acta en el análisis de equipos:** como no siempre hay carpetas de origen, las visitas y los alcances se leen como soportes (sus observaciones describen cambios de serial) y la entrega como la instalación original.
 
 ### Logs
 
@@ -87,7 +95,8 @@ Cada ejecución crea `logs/extraccion_<AAAAMMDD_HHMMSS>.log`:
 
 - **Falla la instalación de librerías**: revisa la conexión a internet y vuelve a abrir `file.bat`.
 - **Las actas escaneadas no aparecen**: falta Tesseract o el idioma `spa`. Lo confirma el log.
-- **`No encontré carpetas con formato NNNN-SEDENNN-…`**: la ruta no es una sede ni contiene sedes. Revisa los nombres de las carpetas.
+- **`No hay PDFs en esa carpeta`**: la ruta no contiene PDFs, ni directamente ni en sus subcarpetas.
+- **Una sede sale en `SIN_ID_…` o `SIN_MUNICIPIO`**: el ID no estaba en el nombre del archivo ni en una carpeta de sede, o el municipio no se pudo leer. La pestaña **Resumen** indica qué revisar.
 - **Error al escribir una sede**: cierra el Excel o el PDF abiertos de esa sede, o espera a que OneDrive termine de sincronizar, y vuelve a ejecutar.
 
 ## Reglas de identificación

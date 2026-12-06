@@ -16,8 +16,8 @@ from collections.abc import Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from .equipos import (cambios_desde_observaciones, comparar, equipos_desde_texto, excel_bytes, informe_bytes,
-                      observaciones_desde_texto, seguir_cambios)
+from .equipos import (_filas_final, cambios_desde_observaciones, comparar, consolidado, equipos_desde_texto,
+                      excel_bytes, informe_bytes, observaciones_desde_texto, seguir_cambios)
 from .fechas import extraer_fecha_pdf, texto_pdf
 from .texto import carpeta_sede, clave_carpeta, es_acta, fecha_desde_cadena, fecha_desde_nombre
 
@@ -35,6 +35,7 @@ class ResultadoSede:
     archivos: list[tuple[str, bytes]] = field(default_factory=list)
     log: list[str] = field(default_factory=list)
     error: str | None = None
+    final: list[list] = field(default_factory=list)  # filas de la hoja 'Final' (para el reporte general)
 
     def registrar(self, mensaje: str, nivel: int = logging.INFO) -> None:
         linea = f"[{self.info.get('id', '?')}] {mensaje}"
@@ -165,11 +166,12 @@ def _fecha_fila(f: dict):
     return None if f["FECHA_ACTA"] == "FECHA_PENDIENTE" else dt.datetime.strptime(f["FECHA_ACTA"], "%d-%m-%Y").date()
 
 
-def _tablas_equipos(res: ResultadoSede, reglas: dict) -> list[tuple[str, bytes]]:
+def _tablas_equipos(res: ResultadoSede, reglas: dict, textos: dict[str, str] | None = None) -> list[tuple[str, bytes]]:
     """EQUIPOS_<id>.xlsx (equipos del alcance/entrega más reciente + cambios de serial de los soportes)
-    e INFORME_<id>.txt (cambios frente a las actas anteriores)."""
+    e INFORME_<id>.txt (cambios frente a las actas anteriores).
+    textos: texto ya extraído de cada acta (modo masivo), para no volver a leer ni hacer OCR."""
     datos = dict(res.archivos)
-    textos: dict[str, str | None] = {}
+    textos = dict(textos or {})
 
     def texto(f: dict) -> str | None:
         archivo = f["NOMBRE_NORMALIZADO"]
@@ -228,6 +230,7 @@ def _tablas_equipos(res: ResultadoSede, reglas: dict) -> list[tuple[str, bytes]]
     res.registrar(f"{len(cambios_serial)} cambios de serial en {len(observaciones)} actas de soporte")
 
     actual, cambios = comparar(actas) if actas else (None, [])
+    res.final = _filas_final(consolidado(actual, list(cambios_serial)))
     salida = [(f"EQUIPOS_{res.info['id']}.xlsx", excel_bytes(res.info, actual, cambios_serial, observaciones))]
     if actual:
         salida.append((f"INFORME_{res.info['id']}.txt", informe_bytes(res.info["id"], actual, cambios)))
