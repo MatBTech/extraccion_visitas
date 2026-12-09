@@ -56,7 +56,12 @@ El programa pide **una sola cosa: la carpeta** (se puede pegar con comillas o si
 - una ubicación con carpetas de sede `NNNN-SEDENNN-MUNICIPIO-NOMBRE`;
 - una sola carpeta de sede.
 
-Después indica cuántos PDFs encontró y deja elegir entre procesar **todos** o **solo una parte**. Tras cada parte pregunta si **continuar con los siguientes** o **terminar y generar el reporte**. Ctrl+C detiene el proceso y genera el reporte con lo ya hecho. Cada PDF muestra el promedio y el tiempo restante estimado; lo más lento es el OCR de las actas escaneadas.
+Después indica cuántos PDFs encontró y deja elegir entre procesar **todos** o **solo una parte**. Tras cada parte pregunta si **continuar con los siguientes** o **no continuar con esta carpeta**. Al terminar la carpeta (o al no continuar) pregunta:
+
+1. **Agregar otra carpeta**: una tanda manual que no estaba en la carpeta original o que se dividió a mano. Se procesa igual, con las mismas preguntas, y todo va al mismo resultado. Los PDF ya procesados no se repiten.
+2. **Terminar el análisis y generar el reporte.**
+
+Ctrl+C detiene el proceso y genera el reporte con lo ya hecho. Cada tanda muestra el tiempo restante estimado; lo más lento es el OCR de las actas escaneadas.
 
 **Cada ejecución empieza desde cero:** no arrastra nada de ejecuciones anteriores.
 
@@ -64,15 +69,14 @@ Después indica cuántos PDFs encontró y deja elegir entre procesar **todos** o
 
 **Temporal (pruebas masivas):** no se escribe nada en la carpeta original. Cada ejecución crea una carpeta nueva `Descargas\reportes\EXTRACCION_<DD-MM-YYYY_HH-MM-SS>` en el equipo donde se ejecuta. Las anteriores no se tocan y quedan como historial. Contiene:
 
-- `<MUNICIPIO>\<ID>_<SEDE>\` con las actas renombradas como `TIPO_ID_NOMBRESEDE_DD-MM-YYYY.pdf` (por ejemplo `VISITA_155_QUEBRADONA_01-06-2026.pdf`; si dos coinciden en nombre se añade `_2`, `_3`…), `EQUIPOS_<ID>.xlsx` e `INFORME_<ID>.txt` (ver [Equipos](#equipos-alcance--entrega)).
-- `REPORTE_GENERAL.xlsx`, generado al terminar, con las pestañas **Resumen** (una fila por sede: actas, acta base, equipos, cambios de serial y qué revisar), **Todos** (los equipos de todas las sedes en una tabla con filtros), **Sin clasificar** (PDFs que no son actas, duplicados o ilegibles) y **una pestaña por sede**. Si el reporte está abierto en Excel, se guarda una copia con la fecha en el nombre.
-
-- Las actas renombradas como `TIPO_ID_NOMBRESEDE_DD-MM-YYYY.pdf` (por ejemplo `VISITA_155_QUEBRADONA_01-06-2026.pdf`). Si dos coinciden en nombre se añade `_2`, `_3`…
-- `EQUIPOS_<ID>.xlsx` e `INFORME_<ID>.txt` (ver [Equipos](#equipos-alcance--entrega)).
+- `<MUNICIPIO>\<ID>_<SEDE>\` con las actas renombradas como `TIPO_ID_NOMBRESEDE_DD-MM-YYYY.pdf` (por ejemplo `VISITA_155_QUEBRADONA_01-06-2026.pdf`; si dos coinciden en nombre se añade `_2`, `_3`…). Solo las actas, sin reportes por sede.
+- `REPORTE_GENERAL.xlsx`, generado al terminar, con las pestañas **Resumen** (una fila por sede: actas, acta base, equipos, cambios de serial y qué revisar), **Todos** (los equipos de todas las sedes en una tabla con filtros, ver [Equipos](#equipos-alcance--entrega)) y **Sin clasificar** (PDFs que no son actas, duplicados o ilegibles). Si el reporte está abierto en Excel, se guarda una copia con la fecha en el nombre.
 
 ### Cómo identifica cada acta
 
-- **Qué lee de cada PDF:** el **tipo** sale del nombre (`ACTA_ALCANCE…`, `ACTA_VISITA…`) o, si no, del título del PDF. El **ID** sale del nombre del archivo (`ID#155`, `ID155`, `ACTA_VISITA_155`) o de la carpeta de sede en la que esté, porque no aparece dentro del PDF. El **municipio** y la **sede** salen del contenido (`MUNICIPIO …`, `NOMBRE INSTITUCIÓN O SEDE EDUCATIVA …`, `NOMBRE DEL ESTABLECIMIENTO …`) o, si no, de la carpeta de sede. La **fecha** sale como en el resto del programa.
+- **Qué PDFs revisa:** todos los de la carpeta y sus subcarpetas, estén o no en las ubicaciones de `reglas.json`. Las carpetas `EXTRACCION_*` (resultados anteriores) se ignoran.
+- **Duplicados:** un PDF idéntico a otro **con la misma fecha de carpeta** (o sin ella) es una copia y va a *Sin clasificar*. Si está bajo otra fecha de carpeta (por ejemplo, el alcance copiado a `SOPORTE TECNICO\06_02_2026`), se toma como otra acta de la sede, con esa fecha.
+- **Qué lee de cada PDF:** el **tipo** sale del nombre (`ACTA_ALCANCE…`, `ACTA_VISITA…`) o, si no, del título del PDF. Si el PDF está escaneado y su nombre trae el tipo sin la palabra ACTA (`VISITA 155.pdf`), también se toma. El **ID** sale del nombre del archivo (`ID#155`, `ID155`, `ACTA_VISITA_155`) o de la carpeta de sede en la que esté, porque no aparece dentro del PDF. El **municipio** y la **sede** salen del contenido (`MUNICIPIO …`, `NOMBRE INSTITUCIÓN O SEDE EDUCATIVA …`, `NOMBRE DEL ESTABLECIMIENTO …`) o, si no, de la carpeta de sede. La **fecha** sale como en el resto del programa.
 - **Municipios sin duplicar:** el municipio leído se compara con la lista oficial de los 125 municipios de Antioquia (`municipios` y `alias_municipios` en `reglas.json`). Da igual que venga con o sin tildes, en mayúsculas, con `(ORIENTE)` o con errores pequeños del OCR: `San Rafael`, `SAN RAFAEL (ORIENTE)` y `SAN RAFAFL` van a la misma carpeta. Si un municipio no está en la lista, se conserva tal como se leyó, los parecidos se unen y la sede queda marcada para revisar.
 - **Actas sin ID:** se asignan a la sede de otra acta con el mismo código DANE, o con el mismo municipio y nombre de sede (solo si ese nombre corresponde a un único ID). Si no, van a `<MUNICIPIO>\SIN_ID_<SEDE>`.
 - **Tipo de cada acta en el análisis de equipos:** como no siempre hay carpetas de origen, las visitas y los alcances se leen como soportes (sus observaciones describen cambios de serial) y la entrega como la instalación original.
@@ -89,8 +93,7 @@ Cada ejecución crea `logs/extraccion_<AAAAMMDD_HHMMSS>.log`:
 | Código | Significado |
 |---|---|
 | 0 | Todo correcto |
-| 1 | Ruta inválida, sin sedes válidas, error en `reglas.json`, o alguna sede con error |
-| 130 | Cancelado con Ctrl+C durante el proceso (las sedes ya terminadas quedan escritas) |
+| 1 | Error en `reglas.json`, o algún PDF no se pudo leer (ver *Sin clasificar*) |
 
 ### Problemas frecuentes
 
@@ -104,8 +107,9 @@ Cada ejecución crea `logs/extraccion_<AAAAMMDD_HHMMSS>.log`:
 
 Están en `reglas.json`, sin tocar el código:
 
-- `ubicaciones`: rutas dentro de la sede (`DESPUES/5_DOCUMENTOS`, `SOPORTE DE MEJORA`, `SOPORTE TECNICO`), si se busca de forma recursiva y qué tipos de acta se aceptan en cada una.
-- Un archivo es acta si es PDF, contiene `ACTA`, contiene uno de los tipos permitidos y contiene el ID de la sede como número completo.
+- `municipios` / `alias_municipios`: lista oficial para reconocer el municipio (ver arriba).
+- `equipos` / `marcas`: palabras clave para relacionar los equipos entre actas.
+- Un archivo es acta si es PDF y su nombre contiene `ACTA` y un tipo (`ALCANCE`, `ENTREGA`, `VISITA`), o su título lo dice, o es un escaneado cuyo nombre trae el tipo.
 
 ## Fechas
 
@@ -117,12 +121,10 @@ Están en `reglas.json`, sin tocar el código:
 
 ## Equipos (alcance / entrega)
 
-Con las actas de ALCANCE y ENTREGA de cada sede se generan, junto a las actas:
-
-- `EQUIPOS_<ID>.xlsx`: Fuente / Fecha / Nombre / Marca / Serial del acta **más reciente**, solo equipos con serial.
-  `Fuente` es el tipo de acta de donde sale la información (`ALCANCE` o `ENTREGA`) y `Fecha`, su fecha.
-- `INFORME_<ID>.txt`: lo que cambia frente a las actas más antiguas (coinciden, cambian de nombre, no aparecen,
-  nuevos y diferencias de marca). Si solo hay un acta, lo indica.
+Con las actas de ALCANCE y ENTREGA de cada sede se arma la tabla de equipos del acta **más reciente** (solo
+equipos con serial), con los cambios de serial de las visitas aplicados. Queda en la pestaña **Todos** del
+`REPORTE_GENERAL.xlsx` (una fila por equipo y sede) y su resumen en **Resumen**. Ya no se escriben
+`EQUIPOS_<ID>.xlsx` ni `INFORME_<ID>.txt` en las carpetas de sede.
 
 El cruce entre actas se hace **por serial**, no por el orden de la tabla: `POE1_…` de la entrega se relaciona
 con el Punto PoE del alcance que tenga su mismo serial, y el informe muestra el nombre original.
@@ -138,18 +140,14 @@ Las actas de `SOPORTE TECNICO` y `SOPORTE DE MEJORA` se leen **de la más antigu
 según la palabra que va justo antes, el serial **sale** (`sale`, `retirado`, `daño`, `quemado`, `reemplazo del`…)
 o **entra** (`entra`, `instalado`, `por el`, `nuevo`…). Cada serial que sale se empareja con el siguiente que entra.
 
-En `EQUIPOS_<ID>.xlsx` todas las hojas empiezan con **ID** (de la carpeta: `0155-SEDE155-…` → `155`) y
-**Carpeta** (nombre completo de la carpeta de la sede), y se agrega:
+En la pestaña **Todos** del reporte general:
 
-- Hoja **Final** (la primera): una fila por equipo, cambie o no. Acta base, serial original (el primero de
+- Una fila por equipo, cambie o no. Acta base, serial original (el primero de
   toda su historia), serial actual en la sede, estado (`Sin cambios` / `Cambió N veces`), número de cambios,
   fecha y acta del último cambio, historial completo (`fecha: X → Y (acta) | …`) y verificación.
   Un cambio que no encaja con ningún equipo del acta base sale en su propia fila como `No está en el acta base`.
-- Columna **Serial vigente** en la hoja `Equipos`: el serial tras aplicar todos los cambios del mismo equipo (X → Y → Z).
-- Hoja **Cambios de serial**: Fecha / Acta / Soporte / Equipo / Serial retirado / Serial instalado / Verificación.
-  `Verificación` es `OK` si el serial retirado figuraba instalado antes (en un alcance/entrega o en un cambio
-  anterior); si no, `REVISAR` (suele indicar un acta que falta o que no se pudo leer).
-- Hoja **Observaciones**: el texto de la sección de cada acta de soporte, para revisarlo a mano.
+- La verificación es `OK` si el serial retirado figuraba instalado antes (en un alcance/entrega o en un cambio
+  anterior); si no, `REVISAR` (suele indicar un acta que falta o que no se pudo leer) y se anota en **Resumen**.
 
 Las actas escaneadas necesitan Tesseract (OCR) con el idioma español; sin él quedan fuera y se avisa en el log.
 Las páginas escaneadas de cabeza o de lado se enderezan solas antes de leerlas. Ver [Instalación](#instalación).

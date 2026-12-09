@@ -2,9 +2,8 @@
 
 1. Cada PDF se procesa una sola vez (texto u OCR, tipo, ID, municipio, sede, fecha). El resultado se anota
    línea a línea en _estado/estado.jsonl, así se puede procesar por partes sin repetir.
-2. reorganizar() agrupa todo lo procesado en <raiz>/<MUNICIPIO>/<ID>_<SEDE>/ con las actas,
-   EQUIPOS_<ID>.xlsx e INFORME_<ID>.txt, y arma <raiz>/REPORTE_GENERAL.xlsx
-   (Resumen, Todos, Sin clasificar y una pestaña por sede).
+2. reorganizar() agrupa todo lo procesado en <raiz>/<MUNICIPIO>/<ID>_<SEDE>/ (solo las actas) y arma
+   <raiz>/REPORTE_GENERAL.xlsx (Resumen, Todos y Sin clasificar).
 
 El ID de la sede sale del nombre del archivo o de una carpeta de sede (0155-SEDE155-…); municipio y sede
 salen del contenido del PDF (o de esa carpeta si el contenido no los trae).
@@ -109,9 +108,9 @@ def id_desde_nombre(nombre_archivo: str) -> str:
     return str(int(m.group(1))) if m else ""
 
 
-def tipo_desde_nombre(nombre_archivo: str) -> str:
+def tipo_desde_nombre(nombre_archivo: str, exigir_acta: bool = True) -> str:
     n = normalizar(nombre_archivo)
-    if not re.search(r"\bACTA\b", n):
+    if exigir_acta and not re.search(r"\bACTA\b", n):
         return ""
     return next((t for t in TIPOS if re.search(rf"\b{t}\b", n)), "")
 
@@ -135,12 +134,13 @@ class Estado:
                 except json.JSONDecodeError:
                     continue  # última línea cortada por un apagón: ese PDF se vuelve a procesar
                 self.registros[r["clave"]] = r
-        self.por_sha = {r["sha"]: r for r in self.registros.values() if r.get("sha") and r["estado"] == "ACTA"}
+        # Actas ya tomadas por contenido + fecha de su carpeta: lo que se repite con ambos es duplicado.
+        self.por_dup = {r["dup"]: r for r in self.registros.values() if r.get("dup") and r["estado"] == "ACTA"}
 
     def guardar(self, rec: dict) -> None:
         self.registros[rec["clave"]] = rec
-        if rec.get("sha") and rec["estado"] == "ACTA":
-            self.por_sha.setdefault(rec["sha"], rec)
+        if rec.get("dup") and rec["estado"] == "ACTA":
+            self.por_dup.setdefault(rec["dup"], rec)
         with open(self.archivo, "a", encoding="utf-8") as f:
             f.write(json.dumps(rec, ensure_ascii=False) + "\n")
             f.flush()
@@ -159,8 +159,10 @@ def buscar_pdfs(carpeta: Path, estado: Estado, excluir: Path | None = None) -> t
     """(todos los PDF de la carpeta y subcarpetas, los que aún no se procesaron).
     Excluye la carpeta 'excluir' (por defecto la de salida) para no leer resultados de otras ejecuciones."""
     salida = Path(excluir or estado.raiz).resolve()
+    # EXTRACCION_*: resultados de ejecuciones anteriores guardados dentro de las sedes (copias renombradas).
     todos = sorted(p for p in Path(carpeta).rglob("*") if p.suffix.lower() == ".pdf" and p.is_file()
-                   and salida not in p.resolve().parents)
+                   and salida not in p.resolve().parents
+                   and not any(d.upper().startswith("EXTRACCION_") for d in p.relative_to(carpeta).parts[:-1]))
     # Un PDF que no se pudo leer (p. ej. faltaba Tesseract para el OCR) se reintenta en cada ejecución.
     pendientes = [p for p in todos if (r := estado.registros.get(clave_pdf(p))) is None or r["estado"] == "PDF_NO_ABRE"]
     return todos, pendientes
@@ -171,7 +173,15 @@ def procesar_pdf(ruta: Path, base: Path, estado: Estado, municipios: Municipios)
     rec = {"clave": clave_pdf(ruta), "ruta": str(ruta), "archivo": ruta.name}
     datos = ruta.read_bytes()
     rec["sha"] = sha = hashlib.sha256(datos).hexdigest()
-    if (orig := estado.por_sha.get(sha)) and orig["clave"] != rec["clave"]:
+    # Carpetas desde la elegida hasta el PDF: si alguna es de sede (0155-SEDE155-MUNICIPIO-NOMBRE), aporta
+    # ID, municipio y sede cuando el nombre del archivo o el contenido no los traen.
+    carpetas = ruta.resolve().relative_to(Path(base).resolve().parent).parts[:-1]
+    de_carpeta = next((i for p in reversed(carpetas) if (i := parsear_sede(p))), None) or {}
+    fecha_carpeta = fecha_desde_cadena(carpetas)
+    # El mismo PDF bajo otra fecha de carpeta (p. ej. el alcance copiado a SOPORTE TECNICO/06_02_2026) es
+    # otra acta de la sede; con la misma fecha (o sin ella) es una copia.
+    rec["dup"] = f"{sha}|{fecha_carpeta.isoformat() if fecha_carpeta else ''}"
+    if (orig := estado.por_dup.get(rec["dup"])) and orig["clave"] != rec["clave"]:
         rec.update(estado="DUPLICADO", motivo=f"idéntico a {orig['ruta']}")
         estado.guardar(rec)
         return rec
@@ -182,20 +192,17 @@ def procesar_pdf(ruta: Path, base: Path, estado: Estado, municipios: Municipios)
             m = RX_TIPO_CONTENIDO.search(texto_pdf(datos, usar_ocr=False)[:1500])
         except Exception:  # noqa: BLE001
             m = None
-        if not m:
+        # Escaneado sin texto cuyo nombre trae el tipo sin la palabra ACTA ('VISITA 155.pdf').
+        tipo = m.group(1).upper() if m else tipo_desde_nombre(ruta.name, exigir_acta=False)
+        if not tipo:
             rec.update(estado="NO_ES_ACTA", motivo="el nombre y el título no indican acta de alcance/entrega/visita")
             estado.guardar(rec)
             return rec
-        tipo = m.group(1).upper()
 
-    # Carpetas desde la elegida hasta el PDF: si alguna es de sede (0155-SEDE155-MUNICIPIO-NOMBRE), aporta
-    # ID, municipio y sede cuando el nombre del archivo o el contenido no los traen.
-    carpetas = ruta.resolve().relative_to(Path(base).resolve().parent).parts[:-1]
-    de_carpeta = next((i for p in reversed(carpetas) if (i := parsear_sede(p))), None) or {}
     try:
         texto = texto_pdf(datos)
         fecha = None
-        if f := fecha_desde_cadena(carpetas) or fecha_desde_nombre(ruta.name):
+        if f := fecha_carpeta or fecha_desde_nombre(ruta.name):
             fecha, fuente_f = f, "CARPETA/NOMBRE"
         elif pdf := extraer_fecha_pdf(datos):
             fecha, fuente_f = pdf["fecha"], pdf["fuente"]
@@ -280,7 +287,10 @@ def _mover(estado: Estado, r: dict, carpeta: Path, info: dict, fecha) -> None:
     carpeta.mkdir(parents=True, exist_ok=True)
     usados = {p.name for p in carpeta.iterdir()}  # incluye archivos que aún no se han movido de aquí
     destino = carpeta / _nombre_salida(r["tipo"], info, fecha, usados)
-    shutil.move(str(actual), str(destino))
+    if actual.parent == estado.dir / "pdfs":  # copia: dos actas con otra fecha de carpeta comparten el PDF
+        shutil.copy2(actual, destino)
+    else:
+        shutil.move(str(actual), str(destino))
     anterior = actual.parent
     r["ubicacion"] = str(destino.relative_to(estado.raiz))
     estado.guardar(r)
@@ -339,13 +349,9 @@ def reorganizar(estado: Estado, reglas: dict) -> dict:
                         HASH_SHA256=r["sha"], ESTADO="OK")
             res.filas.append(fila)
 
-        for nombre_archivo, datos in _tablas_equipos(res, reglas, textos) if reglas.get("equipos") else []:
-            try:
-                (carpeta / nombre_archivo).write_bytes(datos)
-            except OSError as e:  # p. ej. el Excel está abierto
-                revisar.append(f"no se pudo escribir {nombre_archivo}: {_err(e)}")
-                log.warning("No se pudo escribir %s: %s", carpeta / nombre_archivo, _err(e))
-        revisar += [f"cambio de serial: {f[-1]}" for f in res.final if f[-1] != "OK"]
+        if reglas.get("equipos"):
+            _tablas_equipos(res, reglas, textos)  # solo para res.final (Todos/Resumen); sin Excel por sede
+        revisar +=[f"cambio de serial: {f[-1]}" for f in res.final if f[-1] != "OK"]
 
         conteo = collections.Counter(r["tipo"] for r in grupo)
         base = next((f[2] for f in res.final if f[2] != "No está en el acta base"), "")
@@ -360,16 +366,6 @@ def reorganizar(estado: Estado, reglas: dict) -> dict:
     return {"sedes": len(sedes), "reporte": reporte}
 
 
-def _nombre_hoja(texto: str, usados: set[str]) -> str:
-    base = re.sub(r"[\[\]:*?/\\]", "", texto)[:31] or "Sede"
-    nombre, n = base, 2
-    while nombre.upper() in usados:
-        sufijo = f" ({n})"
-        nombre, n = base[:31 - len(sufijo)] + sufijo, n + 1
-    usados.add(nombre.upper())
-    return nombre
-
-
 def reporte_general_bytes(sedes: list[dict], sin_clasificar: list[list]) -> bytes:
     from openpyxl import Workbook
 
@@ -378,11 +374,6 @@ def reporte_general_bytes(sedes: list[dict], sin_clasificar: list[list]) -> byte
     _hoja(libro, "Todos", ["Municipio", "ID", "Sede"] + COLUMNAS_FINAL,
           [s["fila"][:3] + f for s in sedes for f in s["final"]])
     _hoja(libro, "Sin clasificar", ["Archivo", "Estado", "Motivo"], sin_clasificar)
-    usados = {"RESUMEN", "TODOS", "SIN CLASIFICAR"}
-    for s in sedes:
-        i = s["info"]
-        _hoja(libro, _nombre_hoja(f"{i['id']} {i['nombre']}", usados), ["ID", "Carpeta"] + COLUMNAS_FINAL,
-              [[i["id"], s["fila"][3]] + f for f in s["final"]])
     for hoja in libro.worksheets:
         if hoja.max_row > 1:
             hoja.auto_filter.ref = hoja.dimensions  # filtros en cada columna
