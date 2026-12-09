@@ -19,6 +19,24 @@ echo       EXTRACCION DE ACTAS
 echo ==========================================
 echo.
 
+REM Equipo nuevo con solo este .bat: se descarga la ultima Release al lado y se sigue normal.
+if exist "%SCRIPT%" goto :programa
+echo [INFO] Descargando el programa por primera vez...
+set "DESCARGA=%TEMP%\extraccion_actas_%RANDOM%"
+powershell -NoProfile -ExecutionPolicy Bypass -Command "$ErrorActionPreference='Stop'; [Net.ServicePointManager]::SecurityProtocol='Tls12'; $r='https://api.github.com/repos/MatBTech/extraccion_visitas'; $t=(Invoke-RestMethod \"$r/releases/latest\" -UseBasicParsing).tag_name; Invoke-WebRequest \"$r/zipball/$t\" -OutFile '%DESCARGA%.zip' -UseBasicParsing; Expand-Archive '%DESCARGA%.zip' '%DESCARGA%'"
+if errorlevel 1 (
+    echo [ERROR] No se pudo descargar el programa. Revisa la conexion a internet.
+    goto :fallo
+)
+REM Se excluye este .bat: reemplazarlo mientras corre lo romperia. El actualizador lo pone al dia despues.
+for /d %%d in ("%DESCARGA%\*") do robocopy "%%d" "%~dp0." /E /XF file.bat /NFL /NDL /NJH /NJS /NP >nul
+if errorlevel 8 (
+    echo [ERROR] No se pudieron copiar los archivos del programa.
+    goto :fallo
+)
+rmdir /s /q "%DESCARGA%" 2>nul
+del "%DESCARGA%.zip" 2>nul
+:programa
 if not exist "%SCRIPT%" (
     echo [ERROR] No se encontro el script principal.
     goto :fallo
