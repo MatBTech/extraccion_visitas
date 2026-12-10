@@ -2,8 +2,10 @@
 
 1. Cada PDF se procesa una sola vez (texto u OCR, tipo, ID, municipio, sede, fecha). El resultado se anota
    línea a línea en _estado/estado.jsonl, así se puede procesar por partes sin repetir.
-2. reorganizar() agrupa todo lo procesado en <raiz>/<MUNICIPIO>/<ID>_<SEDE>/ (solo las actas) y arma
-   <raiz>/REPORTE_GENERAL.xlsx (Resumen, Todos y Sin clasificar).
+2. reorganizar() agrupa todo lo procesado en <raiz>/<MUNICIPIO>/<ID>_<SEDE>/ con las actas,
+   EQUIPOS_<ID>.xlsx (cambios de serial) e INFORME_<ID>.txt (cambios entre actas + errores e inconsistencias),
+   y arma <raiz>/REPORTE_GENERAL.xlsx: los EQUIPOS de todas las sedes juntos, por municipio y sede,
+   y los PDF sin clasificar.
 
 El ID de la sede sale del nombre del archivo o de una carpeta de sede (0155-SEDE155-…); municipio y sede
 salen del contenido del PDF (o de esa carpeta si el contenido no los trae).
@@ -24,7 +26,7 @@ import re
 import shutil
 from pathlib import Path
 
-from .equipos import COLUMNAS_FINAL, _hoja
+from .equipos import _hoja, excel_consolidado
 from .fechas import extraer_fecha_pdf, texto_pdf
 from .proceso import COLUMNAS, ResultadoSede, _err, _nombre_salida, _tablas_equipos
 from .texto import fecha_desde_cadena, fecha_desde_nombre, normalizar, parsear_sede
@@ -46,8 +48,6 @@ RX_SEDE = [re.compile(p, re.IGNORECASE | re.DOTALL) for p in (
     r"NOMBRE\s+DE\s+LA\s+INSTITUCI[OÓ]N\s*:\s*(.{1,80}?)\s*(?:MUNICIPIO|\n)",
 )]
 RX_TIPO_CONTENIDO = re.compile(r"ACTA\s*(?:DE\s+|_)?(ALCANCE|ENTREGA|VISITA)", re.IGNORECASE)
-COLUMNAS_RESUMEN = ["Municipio", "ID", "Sede", "Carpeta", "Alcance", "Entrega", "Visita", "Acta base", "Equipos",
-                    "Cambios de serial", "A revisar"]
 
 
 # --- Lectura de datos del PDF ---
@@ -305,9 +305,9 @@ def reorganizar(estado: Estado, reglas: dict) -> dict:
     Devuelve {'sedes': n, 'reporte': ruta del Excel general}."""
     actas = [r for r in estado.registros.values() if r["estado"] == "ACTA"]
     _unificar_no_reconocidos(actas)
-    sedes = []
-    for clave, grupo in sorted(_agrupar(actas).items(),
-                               key=lambda kv: (_mas_comun([r["municipio"] for r in kv[1]]), kv[0])):
+    sedes, libros = 0, []  # libros: EQUIPOS_<ID>.xlsx de cada sede, ordenados por municipio y sede
+    for clave, grupo in sorted(_agrupar(actas).items(), key=lambda kv: (
+            normalizar(_mas_comun([r["municipio"] for r in kv[1]])), _mas_comun([r["sede"] for r in kv[1]]), kv[0])):
         oficiales = [r["municipio"] for r in grupo if r["municipio_oficial"]]
         municipio = _mas_comun(oficiales) or _mas_comun([r["municipio"] for r in grupo])
         sede_id = grupo[0]["id_final"]
@@ -328,7 +328,9 @@ def reorganizar(estado: Estado, reglas: dict) -> dict:
         mun_carpeta = _seguro(normalizar(municipio).replace(" ", "_")) if municipio else "SIN_MUNICIPIO"
         sede_carpeta = _seguro(f"{sede_id or 'SIN_ID'}_{nombre or 'SIN_NOMBRE'}")
         carpeta = estado.raiz / mun_carpeta / sede_carpeta
-        info = {"id": sede_id or "SIN_ID", "nombre": nombre, "municipio": municipio, "carpeta": sede_carpeta}
+        # 'carpeta' es la columna Carpeta del Excel: con el municipio, el consolidado se lee agrupado.
+        info = {"id": sede_id or "SIN_ID", "nombre": nombre, "municipio": municipio,
+                "carpeta": f"{mun_carpeta}\\{sede_carpeta}"}
 
         res = ResultadoSede(info=info)
         textos = {}
@@ -349,31 +351,38 @@ def reorganizar(estado: Estado, reglas: dict) -> dict:
                         HASH_SHA256=r["sha"], ESTADO="OK")
             res.filas.append(fila)
 
-        if reglas.get("equipos"):
-            _tablas_equipos(res, reglas, textos)  # solo para res.final (Todos/Resumen); sin Excel por sede
-        revisar +=[f"cambio de serial: {f[-1]}" for f in res.final if f[-1] != "OK"]
-
-        conteo = collections.Counter(r["tipo"] for r in grupo)
-        base = next((f[2] for f in res.final if f[2] != "No está en el acta base"), "")
-        sedes.append({"info": info, "final": res.final, "fila": [
-            municipio or "SIN_MUNICIPIO", info["id"], nombre, f"{mun_carpeta}\\{sede_carpeta}", conteo["ALCANCE"],
-            conteo["ENTREGA"], conteo["VISITA"], base, sum(1 for f in res.final if f[2] != "No está en el acta base"),
-            sum(f[6] for f in res.final), "; ".join(revisar) or "OK"]})
+        archivos = dict(_tablas_equipos(res, reglas, textos)) if reglas.get("equipos") else {}
+        revisar += [f"cambio de serial: {f[-1]}" for f in res.final if f[-1] != "OK"]
+        # INFORME_<ID>.txt de siempre (cambios entre actas) + los errores e inconsistencias de los PDF de la sede.
+        nombre_informe = f"INFORME_{info['id']}.txt"
+        informe = archivos.get(nombre_informe) or \
+            f"INFORME DE EQUIPOS - SEDE {info['id']}\r\nSin acta de alcance/entrega con equipos.\r\n".encode("utf-8-sig")
+        informe += ("\r\nERRORES E INCONSISTENCIAS A REVISAR\r\n"
+                    + "".join(f"  - {x}\r\n" for x in revisar or ["ninguna"])).encode("utf-8")
+        archivos[nombre_informe] = informe
+        carpeta.mkdir(parents=True, exist_ok=True)
+        for nombre_archivo, datos in archivos.items():
+            try:
+                (carpeta / nombre_archivo).write_bytes(datos)
+            except OSError as e:  # p. ej. el Excel está abierto
+                log.warning("No se pudo escribir %s: %s", carpeta / nombre_archivo, _err(e))
+        if libro := archivos.get(f"EQUIPOS_{info['id']}.xlsx"):
+            libros.append(libro)
+        sedes += 1
 
     sin_clasificar = [[r["ruta"], r["estado"], r.get("motivo", "")] for r in estado.registros.values()
                       if r["estado"] in ("NO_ES_ACTA", "PDF_NO_ABRE", "DUPLICADO")]
-    reporte = escribir_reporte_general(estado.raiz, sedes, sin_clasificar)
-    return {"sedes": len(sedes), "reporte": reporte}
+    reporte = escribir_reporte_general(estado.raiz, libros, sin_clasificar)
+    return {"sedes": sedes, "reporte": reporte}
 
 
-def reporte_general_bytes(sedes: list[dict], sin_clasificar: list[list]) -> bytes:
-    from openpyxl import Workbook
+def reporte_general_bytes(libros: list[bytes], sin_clasificar: list[list]) -> bytes:
+    """El consolidado de siempre (Final, Equipos, Cambios de serial, Observaciones: todas las sedes una debajo
+    de otra, en el orden recibido) y al final los PDF sin clasificar."""
+    from openpyxl import Workbook, load_workbook
 
-    libro = Workbook()
-    _hoja(libro, "Resumen", COLUMNAS_RESUMEN, [s["fila"] for s in sedes], primera=True)
-    _hoja(libro, "Todos", ["Municipio", "ID", "Sede"] + COLUMNAS_FINAL,
-          [s["fila"][:3] + f for s in sedes for f in s["final"]])
-    _hoja(libro, "Sin clasificar", ["Archivo", "Estado", "Motivo"], sin_clasificar)
+    libro = load_workbook(io.BytesIO(excel_consolidado(libros))) if libros else Workbook()
+    _hoja(libro, "Sin clasificar", ["Archivo", "Estado", "Motivo"], sin_clasificar, primera=not libros)
     for hoja in libro.worksheets:
         if hoja.max_row > 1:
             hoja.auto_filter.ref = hoja.dimensions  # filtros en cada columna
@@ -382,8 +391,8 @@ def reporte_general_bytes(sedes: list[dict], sin_clasificar: list[list]) -> byte
     return buf.getvalue()
 
 
-def escribir_reporte_general(raiz: Path, sedes: list[dict], sin_clasificar: list[list]) -> Path:
-    datos = reporte_general_bytes(sedes, sin_clasificar)
+def escribir_reporte_general(raiz: Path, libros: list[bytes], sin_clasificar: list[list]) -> Path:
+    datos = reporte_general_bytes(libros, sin_clasificar)
     destino = Path(raiz) / "REPORTE_GENERAL.xlsx"
     try:
         destino.write_bytes(datos)

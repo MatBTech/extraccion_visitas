@@ -92,11 +92,15 @@ def pedir_carpeta() -> Path:
         print("  La ruta no existe o no es una carpeta. Intenta de nuevo.")
 
 
+TERMINAR = "Terminar el análisis y generar el reporte con lo analizado hasta ahora"
+
+
 def pedir_cantidad(pendientes: int) -> int:
-    if pendientes == 1:
-        return 1
-    op = elegir(f"Hay {pendientes} PDFs por procesar. ¿Cuántos procesar ahora?",
-                [f"Todos ({pendientes})", "Solo una parte (te pregunto cuántos)"])
+    """Cuántos PDFs procesar ahora; 0 = terminar el análisis."""
+    opciones = [f"Todos ({pendientes})"] + (["Solo una parte (te pregunto cuántos)"] if pendientes > 1 else [])
+    op = elegir(f"Hay {pendientes} PDFs por procesar. ¿Cuántos procesar ahora?", opciones + [TERMINAR])
+    if op > len(opciones):
+        return 0
     if op == 1:
         return pendientes
     while not ((r := preguntar(f"¿Cuántos PDFs? [1-{pendientes}]: ")).isdigit() and 1 <= int(r) <= pendientes):
@@ -105,7 +109,8 @@ def pedir_cantidad(pendientes: int) -> int:
 
 
 def procesar_carpeta(carpeta: Path, estado, municipios) -> bool:
-    """Procesa los PDF de una carpeta por tandas. Devuelve False si el usuario canceló con Ctrl+C."""
+    """Procesa los PDF de una carpeta por tandas. Devuelve False si el usuario terminó el análisis
+    (opción Terminar o Ctrl+C): el reporte se genera con lo procesado."""
     from core.masivo import buscar_pdfs, procesar_pdf
 
     todos, pendientes = buscar_pdfs(carpeta, estado, excluir=REPORTES)
@@ -113,7 +118,8 @@ def procesar_carpeta(carpeta: Path, estado, municipios) -> bool:
     if not pendientes:
         print("  No hay PDFs nuevos en esa carpeta.")
     while pendientes:
-        n = pedir_cantidad(len(pendientes))
+        if not (n := pedir_cantidad(len(pendientes))):
+            return False
         tanda, pendientes = pendientes[:n], pendientes[n:]
         t0 = time.perf_counter()
         for i, ruta in enumerate(tanda, 1):
@@ -127,9 +133,14 @@ def procesar_carpeta(carpeta: Path, estado, municipios) -> bool:
             if i % 10 == 0 or i == len(tanda):
                 resta = (time.perf_counter() - t0) / i * (len(tanda) - i)
                 log.info("Tanda: %d/%d (faltan ~%d min)", i, len(tanda), round(resta / 60))
-        if pendientes and elegir(f"Quedan {len(pendientes)} PDFs de esta carpeta.",
-                                 ["Continuar con los siguientes", "No continuar con esta carpeta"]) == 2:
+        if not pendientes:
             break
+        op = elegir(f"Quedan {len(pendientes)} PDFs de esta carpeta.",
+                    ["Continuar con los siguientes", "No continuar con esta carpeta", TERMINAR])
+        if op == 2:
+            break
+        if op == 3:
+            return False
     return True
 
 
@@ -156,8 +167,7 @@ def main() -> None:
         estado = Estado(salida)
         while procesar_carpeta(pedir_carpeta(), estado, municipios) and elegir(
                 "¿Qué quieres hacer ahora?",
-                ["Agregar otra carpeta (tanda manual o carpeta dividida a mano)",
-                 "Terminar el análisis y generar el reporte"]) == 1:
+                ["Agregar otra carpeta (tanda manual o carpeta dividida a mano)", TERMINAR]) == 1:
             pass
 
         log.info("Organizando por municipio y sede y generando el reporte...")

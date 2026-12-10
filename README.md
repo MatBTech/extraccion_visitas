@@ -61,7 +61,7 @@ Después indica cuántos PDFs encontró y deja elegir entre procesar **todos** o
 1. **Agregar otra carpeta**: una tanda manual que no estaba en la carpeta original o que se dividió a mano. Se procesa igual, con las mismas preguntas, y todo va al mismo resultado. Los PDF ya procesados no se repiten.
 2. **Terminar el análisis y generar el reporte.**
 
-Ctrl+C detiene el proceso y genera el reporte con lo ya hecho. Cada tanda muestra el tiempo restante estimado; lo más lento es el OCR de las actas escaneadas.
+**Todos los menús del proceso** (cuántos procesar, continuar con la carpeta, agregar otra) incluyen **Terminar el análisis y generar el reporte con lo analizado hasta ahora**: se generan las carpetas de sede, sus informes y el reporte general solo con lo procesado. Ctrl+C mientras procesa hace lo mismo. Cada tanda muestra el tiempo restante estimado; lo más lento es el OCR de las actas escaneadas.
 
 **Cada ejecución empieza desde cero:** no arrastra nada de ejecuciones anteriores.
 
@@ -69,11 +69,8 @@ Ctrl+C detiene el proceso y genera el reporte con lo ya hecho. Cada tanda muestr
 
 **Temporal (pruebas masivas):** no se escribe nada en la carpeta original. Cada ejecución crea una carpeta nueva `Descargas\reportes\EXTRACCION_<DD-MM-YYYY_HH-MM-SS>` en el equipo donde se ejecuta. Las anteriores no se tocan y quedan como historial. Contiene:
 
-- `<MUNICIPIO>\<ID>_<SEDE>\` con las actas renombradas como `TIPO_ID_NOMBRESEDE_DD-MM-YYYY.pdf` (por ejemplo `VISITA_155_QUEBRADONA_01-06-2026.pdf`; si dos coinciden en nombre se añade `_2`, `_3`…), `EQUIPOS_<ID>.xlsx` e `INFORME_<ID>.txt` (ver [Equipos](#equipos-alcance--entrega)).
-- `REPORTE_GENERAL.xlsx`, generado al terminar, con las pestañas **Resumen** (una fila por sede: actas, acta base, equipos, cambios de serial y qué revisar), **Todos** (los equipos de todas las sedes en una tabla con filtros), **Sin clasificar** (PDFs que no son actas, duplicados o ilegibles) y **una pestaña por sede**. Si el reporte está abierto en Excel, se guarda una copia con la fecha en el nombre.
-
-- Las actas renombradas como `TIPO_ID_NOMBRESEDE_DD-MM-YYYY.pdf` (por ejemplo `VISITA_155_QUEBRADONA_01-06-2026.pdf`). Si dos coinciden en nombre se añade `_2`, `_3`…
-- `EQUIPOS_<ID>.xlsx` e `INFORME_<ID>.txt` (ver [Equipos](#equipos-alcance--entrega)).
+- `<MUNICIPIO>\<ID>_<SEDE>\` con las actas renombradas como `TIPO_ID_NOMBRESEDE_DD-MM-YYYY.pdf` (por ejemplo `VISITA_155_QUEBRADONA_01-06-2026.pdf`; si dos coinciden en nombre se añade `_2`, `_3`…), `EQUIPOS_<ID>.xlsx` (equipos y cambios de serial) e `INFORME_<ID>.txt` (cambios entre actas y, al final, los **errores e inconsistencias** de los PDF de la sede: sin fecha, sin ID, municipios o nombres distintos, cambios de serial a revisar). Ver [Equipos](#equipos-alcance--entrega).
+- `REPORTE_GENERAL.xlsx`, generado al terminar: el mismo consolidado de antes (hojas **Final**, **Equipos**, **Cambios de serial** y **Observaciones**) con **todas las sedes analizadas** una debajo de otra, ordenadas por municipio y sede (la columna `Carpeta` es `MUNICIPIO\ID_SEDE`), sin hojas por municipio ni por sede. Al final, la hoja **Sin clasificar** (PDFs que no son actas, duplicados o ilegibles). Si el reporte está abierto en Excel, se guarda una copia con la fecha en el nombre.
 
 ### Cómo identifica cada acta
 
@@ -124,10 +121,13 @@ Están en `reglas.json`, sin tocar el código:
 
 ## Equipos (alcance / entrega)
 
-Con las actas de ALCANCE y ENTREGA de cada sede se arma la tabla de equipos del acta **más reciente** (solo
-equipos con serial), con los cambios de serial de las visitas aplicados. Queda en la pestaña **Todos** del
-`REPORTE_GENERAL.xlsx` (una fila por equipo y sede) y su resumen en **Resumen**. Ya no se escriben
-`EQUIPOS_<ID>.xlsx` ni `INFORME_<ID>.txt` en las carpetas de sede.
+Con las actas de ALCANCE y ENTREGA de cada sede se generan, junto a las actas:
+
+- `EQUIPOS_<ID>.xlsx`: equipos del acta **más reciente** (solo con serial), con los cambios de serial aplicados.
+- `INFORME_<ID>.txt`: lo que cambia frente a las actas más antiguas (coinciden, cambian de nombre, no aparecen,
+  nuevos y diferencias de marca) y los errores e inconsistencias de la sede.
+
+El `REPORTE_GENERAL.xlsx` junta los `EQUIPOS_<ID>.xlsx` de todas las sedes.
 
 El cruce entre actas se hace **por serial**, no por el orden de la tabla: `POE1_…` de la entrega se relaciona
 con el Punto PoE del alcance que tenga su mismo serial, y el informe muestra el nombre original.
@@ -143,14 +143,18 @@ Las actas de `SOPORTE TECNICO` y `SOPORTE DE MEJORA` se leen **de la más antigu
 según la palabra que va justo antes, el serial **sale** (`sale`, `retirado`, `daño`, `quemado`, `reemplazo del`…)
 o **entra** (`entra`, `instalado`, `por el`, `nuevo`…). Cada serial que sale se empareja con el siguiente que entra.
 
-En la pestaña **Todos** del reporte general:
+En `EQUIPOS_<ID>.xlsx` (y en el reporte general) todas las hojas empiezan con **ID** y **Carpeta**
+(`MUNICIPIO\ID_SEDE`):
 
-- Una fila por equipo, cambie o no. Acta base, serial original (el primero de
+- Hoja **Final**: una fila por equipo, cambie o no. Acta base, serial original (el primero de
   toda su historia), serial actual en la sede, estado (`Sin cambios` / `Cambió N veces`), número de cambios,
   fecha y acta del último cambio, historial completo (`fecha: X → Y (acta) | …`) y verificación.
   Un cambio que no encaja con ningún equipo del acta base sale en su propia fila como `No está en el acta base`.
-- La verificación es `OK` si el serial retirado figuraba instalado antes (en un alcance/entrega o en un cambio
-  anterior); si no, `REVISAR` (suele indicar un acta que falta o que no se pudo leer) y se anota en **Resumen**.
+- Columna **Serial vigente** en la hoja `Equipos`: el serial tras aplicar todos los cambios del mismo equipo (X → Y → Z).
+- Hoja **Cambios de serial**: Fecha / Acta / Soporte / Equipo / Serial retirado / Serial instalado / Verificación.
+  `Verificación` es `OK` si el serial retirado figuraba instalado antes (en un alcance/entrega o en un cambio
+  anterior); si no, `REVISAR` (suele indicar un acta que falta o que no se pudo leer) y se anota en el INFORME.
+- Hoja **Observaciones**: el texto de la sección de cada acta de soporte, para revisarlo a mano.
 
 Las actas escaneadas necesitan Tesseract (OCR) con el idioma español; sin él quedan fuera y se avisa en el log.
 Las páginas escaneadas de cabeza o de lado se enderezan solas antes de leerlas. Ver [Instalación](#instalación).
