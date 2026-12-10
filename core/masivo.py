@@ -394,6 +394,7 @@ def reporte_general_bytes(libros: list[bytes], sin_clasificar: list[list]) -> by
 def escribir_reporte_general(raiz: Path, libros: list[bytes], sin_clasificar: list[list]) -> Path:
     datos = reporte_general_bytes(libros, sin_clasificar)
     destino = Path(raiz) / "REPORTE_GENERAL.xlsx"
+    destino.parent.mkdir(parents=True, exist_ok=True)  # la carpeta pudo borrarse o moverse mientras se analizaba
     try:
         destino.write_bytes(datos)
     except PermissionError:  # el usuario lo tiene abierto en Excel: se escribe una copia con fecha

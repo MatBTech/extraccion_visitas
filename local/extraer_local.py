@@ -171,16 +171,23 @@ def main() -> None:
             pass
 
         log.info("Organizando por municipio y sede y generando el reporte...")
-        resultado = reorganizar(estado, reglas)
-        shutil.rmtree(estado.dir, ignore_errors=True)  # copias de trabajo; las actas ya están en su sede
-        conteo = {}
-        for r in estado.registros.values():
-            conteo[r["estado"]] = conteo.get(r["estado"], 0) + 1
-        print(f"\nActas: {conteo.get('ACTA', 0)} en {resultado['sedes']} sedes | no son acta: "
-              f"{conteo.get('NO_ES_ACTA', 0)} | duplicados: {conteo.get('DUPLICADO', 0)} | "
-              f"no se pudieron leer: {conteo.get('PDF_NO_ABRE', 0)}")
-        print(f"Resultados en {salida}\nReporte general: {resultado['reporte']}")
-        hubo_ilegibles |= bool(conteo.get("PDF_NO_ABRE"))
+        try:
+            resultado = reorganizar(estado, reglas)
+        except OSError as e:
+            # _estado se conserva: lo procesado no se pierde aunque el reporte no se haya podido escribir.
+            log.error("No se pudo escribir en %s: %s. Revisa que la carpeta exista y que el antivirus o el "
+                      "'Acceso controlado a carpetas' de Windows no bloqueen Python.", salida, e)
+            hubo_ilegibles = True
+        else:
+            shutil.rmtree(estado.dir, ignore_errors=True)  # copias de trabajo; las actas ya están en su sede
+            conteo = {}
+            for r in estado.registros.values():
+                conteo[r["estado"]] = conteo.get(r["estado"], 0) + 1
+            print(f"\nActas: {conteo.get('ACTA', 0)} en {resultado['sedes']} sedes | no son acta: "
+                  f"{conteo.get('NO_ES_ACTA', 0)} | duplicados: {conteo.get('DUPLICADO', 0)} | "
+                  f"no se pudieron leer: {conteo.get('PDF_NO_ABRE', 0)}")
+            print(f"Resultados en {salida}\nReporte general: {resultado['reporte']}")
+            hubo_ilegibles |= bool(conteo.get("PDF_NO_ABRE"))
         if elegir("Análisis terminado. ¿Qué quieres hacer ahora?",
                   ["Iniciar un nuevo análisis", "Salir"]) == 2:
             break

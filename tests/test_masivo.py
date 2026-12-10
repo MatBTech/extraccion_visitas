@@ -7,8 +7,8 @@ from pathlib import Path
 RAIZ = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(RAIZ))
 
-from core.masivo import (Estado, Municipios, buscar_pdfs, id_desde_nombre, procesar_pdf,  # noqa: E402
-                         reorganizar, sede_desde_texto)
+from core.masivo import (Estado, Municipios, buscar_pdfs, escribir_reporte_general, id_desde_nombre,  # noqa: E402
+                         procesar_pdf, reorganizar, sede_desde_texto)
 from core.proceso import cargar_reglas  # noqa: E402
 
 REGLAS = cargar_reglas(RAIZ / "reglas.json")
@@ -83,6 +83,13 @@ class TestLectura(unittest.TestCase):
     def test_sede_desde_el_texto(self):
         self.assertEqual(sede_desde_texto(ALCANCE_155), "QUEBRADONA")
         self.assertEqual(sede_desde_texto(VISITA_155), "QUEBRADONA")
+
+
+class TestReporte(unittest.TestCase):
+    def test_carpeta_borrada_durante_el_analisis(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            raiz = Path(tmp) / "EXTRACCION_X"  # no existe: se borró mientras se analizaba
+            self.assertTrue(escribir_reporte_general(raiz, [], []).is_file())
 
 
 class TestMasivo(unittest.TestCase):
