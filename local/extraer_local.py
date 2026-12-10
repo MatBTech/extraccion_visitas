@@ -104,101 +104,72 @@ def pedir_cantidad(pendientes: int) -> int:
     return int(r)
 
 
+def procesar_carpeta(carpeta: Path, estado, municipios) -> bool:
+    """Procesa los PDF de una carpeta por tandas. Devuelve False si el usuario canceló con Ctrl+C."""
+    from core.masivo import buscar_pdfs, procesar_pdf
+
+    todos, pendientes = buscar_pdfs(carpeta, estado, excluir=REPORTES)
+    log.info("PDFs encontrados: %d (por procesar: %d)", len(todos), len(pendientes))
+    if not pendientes:
+        print("  No hay PDFs nuevos en esa carpeta.")
+    while pendientes:
+        n = pedir_cantidad(len(pendientes))
+        tanda, pendientes = pendientes[:n], pendientes[n:]
+        t0 = time.perf_counter()
+        for i, ruta in enumerate(tanda, 1):
+            try:
+                procesar_pdf(ruta, carpeta, estado, municipios)
+            except KeyboardInterrupt:
+                log.warning("Detenido por el usuario: se genera el reporte con lo procesado.")
+                return False
+            except OSError as e:  # archivo bloqueado o sin descargar de la nube: se sigue con los demás
+                log.error("No se pudo leer %s: %s", ruta, e)
+            if i % 10 == 0 or i == len(tanda):
+                resta = (time.perf_counter() - t0) / i * (len(tanda) - i)
+                log.info("Tanda: %d/%d (faltan ~%d min)", i, len(tanda), round(resta / 60))
+        if pendientes and elegir(f"Quedan {len(pendientes)} PDFs de esta carpeta.",
+                                 ["Continuar con los siguientes", "No continuar con esta carpeta"]) == 2:
+            break
+    return True
+
+
 def main() -> None:
     archivo_log = configurar_logging()
     inicio = time.perf_counter()
     log.info("Inicio. Log detallado en: %s", archivo_log)
     log.debug("Python %s | ejecutable %s", sys.version.split()[0], sys.executable)
     # Se importan aquí para que una dependencia faltante quede registrada en el log.
-    from core.fuentes import FuenteLocal
-    from core.proceso import cargar_reglas, escribir_local, procesar
-    from core.texto import parsear_sede
-
-    try:
-        entrada = input("Ruta de la carpeta (ubicación con sedes o una sede): ")
-    except (EOFError, KeyboardInterrupt):
-        print("\nCancelado.")
-        sys.exit(1)
-    ruta = Path(entrada.strip().strip('"')).expanduser()
-    log.info("Ruta ingresada: %s", ruta)
-    if not ruta.is_dir():
-        log.error("La ruta no existe o no es una carpeta: %s", ruta)
-        print("La ruta no existe o no es una carpeta.")
-        sys.exit(1)
-
-    fuente = FuenteLocal(ruta)
-    if info := parsear_sede(ruta.name):
-        sedes = [(info, ruta)]
-    else:
-        try:
-            sedes = [(i, p) for p in sorted(ruta.iterdir()) if p.is_dir() and (i := parsear_sede(p.name))]
-        except OSError as e:
-            log.exception("No se pudo listar %s", ruta)
-            print(f"No se pudo leer la carpeta: {e}")
-            sys.exit(1)
-
-    if not sedes:
-        # El ID de la sede sale del nombre de la carpeta; sin él no se pueden reconocer las actas.
-        log.error("Sin sedes válidas en %s", ruta)
-        print("No encontré carpetas con formato NNNN-SEDENNN-MUNICIPIO-NOMBRE.")
-        sys.exit(1)
-    for (info, r) in sedes:
-        if info["estandar"] != r.name:
-            log.warning("Nombre no estándar: '%s' -> se procesa como '%s'", r.name, info["estandar"])
-    log.info("Sedes a procesar: %d", len(sedes))
+    from core.masivo import Estado, Municipios, reorganizar
+    from core.proceso import cargar_reglas
 
     try:
         reglas = cargar_reglas(RAIZ / "reglas.json")
     except ValueError as e:
         log.error("Error en las reglas: %s", e)
         sys.exit(1)
+    municipios = Municipios(reglas.get("municipios", []), reglas.get("alias_municipios"))
 
-    log.info("Reglas cargadas: %d ubicaciones", len(reglas["ubicaciones"]))
-    log.info("Procesando...")
-    # Una carpeta nueva por extracción: las anteriores quedan como historial y nada se sobrescribe.
-    carpeta = f"EXTRACCION_ACTAS_{dt.datetime.now():%d-%m-%Y_%H-%M-%S}"
-    # shortcut: temporal para pruebas masivas desde la nube; los resultados (archivos gubernamentales) van a
-    # Descargas/reportes/<sede> de este equipo y no a la carpeta original. Volver a ruta_sede / carpeta al terminar.
-    reportes = Path.home() / "Downloads" / "reportes"
-    errores_escritura = {}
-    resultados = []
-    # Cada sede se escribe al terminarla: con cientos de sedes, un corte no pierde lo ya hecho.
-    for n, (info, ruta_sede) in enumerate(sedes, 1):
-        try:
-            [r] = procesar(fuente, [(info, ruta_sede)], reglas)
-        except KeyboardInterrupt:
-            log.warning("Cancelado por el usuario en la sede %d de %d; las anteriores ya quedaron escritas.",
-                        n, len(sedes))
-            sys.exit(130)
-        resultados.append(r)
-        if r.error:
-            continue
-        # Una sede bloqueada (archivo abierto, OneDrive, permisos) no impide escribir las demás.
-        try:
-            destino = reportes / ruta_sede.name / carpeta
-            escribir_local(r, destino)
-            log.info("[%d/%d] Sede %s escrita en %s", n, len(sedes), r.info["id"], destino)
-        except OSError as e:
-            log.exception("No se pudo escribir la sede %s", r.info["id"])
-            errores_escritura[r.info["id"]] = f"no se pudo escribir en {reportes / ruta_sede.name}: {e}"
-        r.archivos = []  # libera los PDF de memoria; el resumen solo usa filas y log
+    # Cada ejecución empieza de cero en una carpeta nueva: las anteriores quedan como historial.
+    salida = REPORTES / f"EXTRACCION_{dt.datetime.now():%d-%m-%Y_%H-%M-%S}"
+    estado = Estado(salida)
+    while procesar_carpeta(pedir_carpeta(), estado, municipios) and elegir(
+            "¿Qué quieres hacer ahora?",
+            ["Agregar otra carpeta (tanda manual o carpeta dividida a mano)",
+             "Terminar el análisis y generar el reporte"]) == 1:
+        pass
 
-    print("\nResumen:")
-    for r in resultados:
-        if r.error:
-            print(f"  ID {r.info['id']}: ERROR - {r.error}")
-        elif r.info["id"] in errores_escritura:
-            print(f"  ID {r.info['id']}: ERROR - {errores_escritura[r.info['id']]}")
-        else:
-            avisos = sum(1 for linea in r.log if "ERROR en la ubicación" in linea)
-            extra = f" ({avisos} ubicaciones con error, ver {archivo_log.name})" if avisos else ""
-            print(f"  ID {r.info['id']}: {len(r.filas)} actas encontradas{extra}")
-    print(f"\nResultados en {reportes}\\<sede>\\{carpeta}")
-    hubo_error = bool(errores_escritura or any(r.error for r in resultados))
-    log.info("Fin en %.1f s. Sedes: %d, actas: %d, con error: %s. Log: %s",
-             time.perf_counter() - inicio, len(resultados), sum(len(r.filas) for r in resultados),
-             "SÍ" if hubo_error else "no", archivo_log)
-    if hubo_error:
+    log.info("Organizando por municipio y sede y generando el reporte...")
+    resultado = reorganizar(estado, reglas)
+    shutil.rmtree(estado.dir, ignore_errors=True)  # copias de trabajo; las actas ya están en su sede
+    conteo = {}
+    for r in estado.registros.values():
+        conteo[r["estado"]] = conteo.get(r["estado"], 0) + 1
+    print(f"\nActas: {conteo.get('ACTA', 0)} en {resultado['sedes']} sedes | no son acta: "
+          f"{conteo.get('NO_ES_ACTA', 0)} | duplicados: {conteo.get('DUPLICADO', 0)} | "
+          f"no se pudieron leer: {conteo.get('PDF_NO_ABRE', 0)}")
+    print(f"Resultados en {salida}\nReporte general: {resultado['reporte']}")
+    log.info("Fin en %.1f s. Log: %s", time.perf_counter() - inicio, archivo_log)
+    if conteo.get("PDF_NO_ABRE"):
         sys.exit(1)
 
 
