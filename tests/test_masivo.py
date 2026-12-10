@@ -122,24 +122,25 @@ class TestMasivo(unittest.TestCase):
         sede20 = self.salida / "GUATAPE" / "20_CENTRO"
         self.assertEqual(sorted(p.name for p in self.salida.iterdir()),
                          ["GUATAPE", "REPORTE_GENERAL.xlsx", "SAN_RAFAEL", "_estado"])
-        # Solo las actas: sin Excel ni informe por sede.
+        # Actas + EQUIPOS (cambios de serial) + INFORME (cambios entre actas y errores/inconsistencias).
         self.assertEqual(sorted(p.name for p in sede155.iterdir()), [
-            "ALCANCE_155_QUEBRADONA_06-02-2026.pdf", "VISITA_155_QUEBRADONA_01-06-2026.pdf"])
+            "ALCANCE_155_QUEBRADONA_06-02-2026.pdf", "EQUIPOS_155.xlsx", "INFORME_155.txt",
+            "VISITA_155_QUEBRADONA_01-06-2026.pdf"])
         self.assertEqual(sorted(p.name for p in sede20.iterdir()), [
-            "ALCANCE_20_CENTRO_10-03-2026.pdf", "ENTREGA_20_CENTRO_05-01-2026.pdf"])
+            "ALCANCE_20_CENTRO_10-03-2026.pdf", "ENTREGA_20_CENTRO_05-01-2026.pdf", "EQUIPOS_20.xlsx",
+            "INFORME_20.txt"])
+        informe = (sede155 / "INFORME_155.txt").read_text(encoding="utf-8-sig")
+        self.assertIn("ERRORES E INCONSISTENCIAS A REVISAR", informe)
 
         from openpyxl import load_workbook
         libro = load_workbook(res["reporte"])
-        self.assertEqual(libro.sheetnames, ["Resumen", "Todos", "Sin clasificar"])
-        resumen = {f[1]: f for f in libro["Resumen"].iter_rows(min_row=2, values_only=True)}
-        self.assertEqual(resumen["155"][:3], ("San Rafael", "155", "QUEBRADONA"))
-        self.assertEqual(resumen["20"][:7], ("Guatapé", "20", "CENTRO", "GUATAPE\\20_CENTRO", 1, 1, 0))
-        # El cambio de router de la visita se refleja en la sede 155.
-        todos = list(libro["Todos"].iter_rows(min_row=2, values_only=True))
-        self.assertIn(("San Rafael", "155", "QUEBRADONA", "Router", "Mikrotik"), [f[:5] for f in todos])
-        router = next(f for f in todos if f[1] == "155" and f[3] == "Router")
-        self.assertEqual(router[7], "HF999999ABC/111/R4")  # serial actual tras la visita
-        sin = {Path(f[0]).name: f[1] for f in libro["Sin clasificar"].iter_rows(min_row=2, values_only=True)}
+        self.assertEqual(libro.sheetnames, ["Final", "Equipos", "Cambios de serial", "Observaciones", "Sin clasificar"])
+        final = list(libro["Final"].iter_rows(min_row=2, values_only=True))
+        # Todas las sedes juntas, por municipio (Guatapé antes que San Rafael) y sede.
+        self.assertEqual(list(dict.fromkeys(f[1] for f in final)), ["GUATAPE\\20_CENTRO", "SAN_RAFAEL\\155_QUEBRADONA"])
+        router = next(f for f in final if f[0] == "155" and f[2] == "Router")
+        self.assertEqual(router[6], "HF999999ABC/111/R4")  # serial actual tras la visita
+        sin ={Path(f[0]).name: f[1] for f in libro["Sin clasificar"].iter_rows(min_row=2, values_only=True)}
         self.assertEqual(sin, {"certificado RETIE.pdf": "NO_ES_ACTA", "ACTA_ALCANCE_ID#155 (1).pdf": "DUPLICADO"})
 
     def test_toma_todas_las_actas_de_las_carpetas(self):
@@ -164,6 +165,25 @@ class TestMasivo(unittest.TestCase):
         self.assertIn("ALCANCE_155_QUEBRADONA_06-02-2026.pdf", nombres)
         self.assertEqual(sum(n.startswith("VISITA_155") for n in nombres), 2)
         self.assertFalse(any("FECHA_PENDIENTE" in r["archivo"] for r in Estado(self.salida).registros.values()))
+
+    def test_terminar_en_cualquier_menu_deja_lo_analizado(self):
+        import builtins
+        from unittest import mock
+
+        import local.extraer_local as app
+
+        def correr(respuestas):
+            estado = Estado(self.salida)
+            with mock.patch.object(builtins, "input", side_effect=respuestas), mock.patch("builtins.print"):
+                sigue = app.procesar_carpeta(self.entrada, estado, MUNICIPIOS)
+            return sigue, sum(r["estado"] != "PDF_NO_ABRE" for r in estado.registros.values())
+
+        # 'Terminar' en el menú de cuántos procesar: nada analizado.
+        self.assertEqual(correr(["3"]), (False, 0))
+        # Una parte de 2, y 'Terminar' en el menú 'Quedan N PDFs': quedan los 2 analizados.
+        self.assertEqual(correr(["2", "2", "3"]), (False, 2))
+        reorganizar(Estado(self.salida), REGLAS)
+        self.assertTrue((self.salida / "REPORTE_GENERAL.xlsx").exists())
 
     def test_volver_a_ejecutar_no_duplica_ni_mueve(self):
         self._procesar()
