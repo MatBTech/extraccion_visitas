@@ -170,7 +170,7 @@ def buscar_pdfs(carpeta: Path, estado: Estado, excluir: Path | None = None) -> t
 
 def procesar_pdf(ruta: Path, base: Path, estado: Estado, municipios: Municipios) -> dict:
     """Extrae los datos de un PDF y los anota en el estado. Un error de lectura no se anota: se reintenta."""
-    rec = {"clave": clave_pdf(ruta), "ruta": str(ruta), "archivo": ruta.name}
+    rec: dict[str, object] = {"clave": clave_pdf(ruta), "ruta": str(ruta), "archivo": ruta.name}
     datos = ruta.read_bytes()
     rec["sha"] = sha = hashlib.sha256(datos).hexdigest()
     # Carpetas desde la elegida hasta el PDF: si alguna es de sede (0155-SEDE155-MUNICIPIO-NOMBRE), aporta
