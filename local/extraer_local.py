@@ -149,27 +149,34 @@ def main() -> None:
         sys.exit(1)
     municipios = Municipios(reglas.get("municipios", []), reglas.get("alias_municipios"))
 
-    # Cada ejecución empieza de cero en una carpeta nueva: las anteriores quedan como historial.
-    salida = REPORTES / f"EXTRACCION_{dt.datetime.now():%d-%m-%Y_%H-%M-%S}"
-    estado = Estado(salida)
-    while procesar_carpeta(pedir_carpeta(), estado, municipios) and elegir(
-            "¿Qué quieres hacer ahora?",
-            ["Agregar otra carpeta (tanda manual o carpeta dividida a mano)",
-             "Terminar el análisis y generar el reporte"]) == 1:
-        pass
+    hubo_ilegibles = False
+    while True:
+        # Cada análisis empieza de cero en una carpeta nueva: los anteriores quedan como historial.
+        salida = REPORTES / f"EXTRACCION_{dt.datetime.now():%d-%m-%Y_%H-%M-%S}"
+        estado = Estado(salida)
+        while procesar_carpeta(pedir_carpeta(), estado, municipios) and elegir(
+                "¿Qué quieres hacer ahora?",
+                ["Agregar otra carpeta (tanda manual o carpeta dividida a mano)",
+                 "Terminar el análisis y generar el reporte"]) == 1:
+            pass
 
-    log.info("Organizando por municipio y sede y generando el reporte...")
-    resultado = reorganizar(estado, reglas)
-    shutil.rmtree(estado.dir, ignore_errors=True)  # copias de trabajo; las actas ya están en su sede
-    conteo = {}
-    for r in estado.registros.values():
-        conteo[r["estado"]] = conteo.get(r["estado"], 0) + 1
-    print(f"\nActas: {conteo.get('ACTA', 0)} en {resultado['sedes']} sedes | no son acta: "
-          f"{conteo.get('NO_ES_ACTA', 0)} | duplicados: {conteo.get('DUPLICADO', 0)} | "
-          f"no se pudieron leer: {conteo.get('PDF_NO_ABRE', 0)}")
-    print(f"Resultados en {salida}\nReporte general: {resultado['reporte']}")
+        log.info("Organizando por municipio y sede y generando el reporte...")
+        resultado = reorganizar(estado, reglas)
+        shutil.rmtree(estado.dir, ignore_errors=True)  # copias de trabajo; las actas ya están en su sede
+        conteo = {}
+        for r in estado.registros.values():
+            conteo[r["estado"]] = conteo.get(r["estado"], 0) + 1
+        print(f"\nActas: {conteo.get('ACTA', 0)} en {resultado['sedes']} sedes | no son acta: "
+              f"{conteo.get('NO_ES_ACTA', 0)} | duplicados: {conteo.get('DUPLICADO', 0)} | "
+              f"no se pudieron leer: {conteo.get('PDF_NO_ABRE', 0)}")
+        print(f"Resultados en {salida}\nReporte general: {resultado['reporte']}")
+        hubo_ilegibles |= bool(conteo.get("PDF_NO_ABRE"))
+        if elegir("Análisis terminado. ¿Qué quieres hacer ahora?",
+                  ["Iniciar un nuevo análisis", "Salir"]) == 2:
+            break
+
     log.info("Fin en %.1f s. Log: %s", time.perf_counter() - inicio, archivo_log)
-    if conteo.get("PDF_NO_ABRE"):
+    if hubo_ilegibles:
         sys.exit(1)
 
 
