@@ -1,0 +1,13 @@
+#!/bin/sh
+# Ejecuta las pruebas antes de cada git push y lo cancela si alguna falla.
+# Se activa una vez por equipo: git config core.hooksPath .githooks
+PY=.venv/Scripts/python.exe
+if [ ! -f "$PY" ]; then
+    echo "PUSH CANCELADO: falta el entorno .venv (ver Instalacion en el README)."
+    exit 1
+fi
+echo "Ejecutando pruebas antes de subir..."
+if ! "$PY" -m unittest discover -s tests -b; then
+    echo "PUSH CANCELADO: hay pruebas fallando."
+    exit 1
+fi

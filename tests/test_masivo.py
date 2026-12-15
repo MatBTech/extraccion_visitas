@@ -205,5 +205,142 @@ class TestMasivo(unittest.TestCase):
         self.assertEqual(sorted(p.relative_to(self.salida) for p in self.salida.rglob("*.pdf")), antes)
 
 
+def _acta(municipio="SAN RAFAEL", sede="QUEBRADONA", serial="HF509772NNG/337/r4", dane="") -> str:
+    texto = ALCANCE_155.replace("SAN RAFAEL", municipio).replace("QUEBRADONA", sede) \
+        .replace("HF509772NNG/337/r4", serial)
+    return texto + (f"CODIGO DANE {dane}\n" if dane else "")
+
+
+def _ilegible(n: int) -> str:
+    """Acta de la que solo se lee la fecha: ni municipio ni sede."""
+    return f"ACTA DE ALCANCE\nFECHA\n06/02/2026\nescaneo borroso {n}\n"
+
+
+class TestSedesMezcladas(unittest.TestCase):
+    """Errores que solo aparecen con varias sedes a la vez: con una sola, un acta mal asignada cae igual
+    en la carpeta correcta."""
+    S155 = "0155-SEDE155-SAN_RAFAEL-QUEBRADONA"
+    S156 = "0156-SEDE156-SAN_RAFAEL-LA_HONDA"
+    S20 = "0020-SEDE20-GUATAPE-CENTRO"
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.entrada = Path(self._tmp.name) / "entrada"
+        self.entrada.mkdir()
+        self._n = 0
+
+    def _crear(self, ruta: str, contenido) -> bytes:
+        destino = self.entrada / ruta
+        destino.parent.mkdir(parents=True, exist_ok=True)
+        if isinstance(contenido, bytes):
+            destino.write_bytes(contenido)
+        else:
+            _pdf(destino, contenido)
+        return destino.read_bytes()
+
+    def _correr(self, carpeta=None, invertir=False):
+        """{ruta de entrada: carpeta de salida, o el estado si no es un acta}."""
+        self._n += 1
+        self.salida = Path(self._tmp.name) / f"salida{self._n}"
+        estado = Estado(self.salida)
+        pdfs = buscar_pdfs(carpeta or self.entrada, estado)[1]
+        for pdf in reversed(pdfs) if invertir else pdfs:
+            procesar_pdf(pdf, carpeta or self.entrada, estado, MUNICIPIOS)
+        res = reorganizar(estado, REGLAS)
+        self.reporte, self.sedes = res["reporte"], res["sedes"]
+        return {Path(r["ruta"]).relative_to(self.entrada).as_posix():
+                Path(r["ubicacion"]).parent.as_posix() if r["estado"] == "ACTA" else r["estado"]
+                for r in estado.registros.values()}
+
+    def _informe(self, carpeta: str) -> str:
+        return next((self.salida / carpeta).glob("INFORME_*.txt")).read_text(encoding="utf-8-sig")
+
+    def test_ilegibles_sin_id_no_van_a_la_sede_de_otra_ilegible(self):
+        self._crear("ACTA_ALCANCE_ID10.pdf", _ilegible(1))
+        self._crear("ACTA_ALCANCE_escuela A.pdf", _ilegible(2))
+        r = self._correr()
+        self.assertIn("/10_", r["ACTA_ALCANCE_ID10.pdf"])
+        self.assertIn("/SIN_ID_", r["ACTA_ALCANCE_escuela A.pdf"])
+
+    def test_municipio_sin_sede_no_basta_para_asignar(self):
+        solo_municipio = "ACTA DE ALCANCE\nFECHA\n06/02/2026\nMUNICIPIO\nSAN RAFAEL\n"
+        self._crear("ACTA_ALCANCE_ID10.pdf", solo_municipio + "uno")
+        self._crear("ACTA_ALCANCE_x.pdf", solo_municipio + "dos")
+        self.assertIn("SAN_RAFAEL/SIN_ID_", self._correr()["ACTA_ALCANCE_x.pdf"])
+
+    def test_ilegibles_sin_id_no_se_juntan_entre_si(self):
+        self._crear("a/ACTA_ALCANCE.pdf", _ilegible(1))  # mismo nombre de archivo a propósito
+        self._crear("b/ACTA_ALCANCE.pdf", _ilegible(2))
+        r = self._correr()
+        self.assertNotEqual(r["a/ACTA_ALCANCE.pdf"], r["b/ACTA_ALCANCE.pdf"])
+        self.assertEqual(self.sedes, 0)  # dos PDF sin identificar no cuentan como sedes
+
+    def test_mismo_pdf_en_dos_sedes_queda_en_ambas_y_avisa(self):
+        pdf = self._crear(f"{self.S155}/ACTA_ALCANCE.pdf", _acta())
+        self._crear(f"{self.S156}/ACTA_ALCANCE.pdf", pdf)
+        self._crear(f"{self.S156}/copia/ACTA_ALCANCE (1).pdf", pdf)  # dentro de la misma sede sí es copia
+        r = self._correr()
+        self.assertIn("/155_", r[f"{self.S155}/ACTA_ALCANCE.pdf"])
+        self.assertIn("/156_", r[f"{self.S156}/ACTA_ALCANCE.pdf"])
+        self.assertEqual(r[f"{self.S156}/copia/ACTA_ALCANCE (1).pdf"], "DUPLICADO")
+        self.assertIn("también está en la sede 156", self._informe(r[f"{self.S155}/ACTA_ALCANCE.pdf"]))
+
+    def test_copia_sin_id_no_le_quita_el_acta_a_la_sede(self):
+        pdf = self._crear("ACTA_ALCANCE.pdf", _ilegible(1))
+        self._crear(f"{self.S155}/ACTA_ALCANCE.pdf", pdf)
+        for invertir in (False, True):  # da igual cuál se lea primero
+            with self.subTest(invertir=invertir):
+                r = self._correr(invertir=invertir)
+                self.assertEqual(sorted(r.values()), ["DUPLICADO", "SAN_RAFAEL/155_QUEBRADONA"])
+
+    def test_la_carpeta_de_sede_manda_sobre_el_nombre_del_archivo(self):
+        for nombre in ("ACTA_VISITA_2.pdf", "ACTA_ALCANCE_ID155.pdf"):  # número de copia / ID de otra sede
+            self._crear(f"{self.S155}/{nombre}", _acta())
+            self._crear(f"{self.S20}/{nombre}", _acta("GUATAPE", "CENTRO", "HX111111AAA/222/r4"))
+        r = self._correr()
+        for ruta, carpeta in r.items():
+            self.assertEqual(carpeta, "SAN_RAFAEL/155_QUEBRADONA" if ruta.startswith(self.S155) else "GUATAPE/20_CENTRO")
+        self.assertIn("ACTA_ALCANCE_ID155.pdf: el nombre indica la sede 155 y la carpeta la 20",
+                      self._informe("GUATAPE/20_CENTRO"))
+
+    def test_dane_compartido(self):
+        dane = "205667000271"
+        self._crear("ACTA_ALCANCE_ID10.pdf", _acta(sede="LA HONDA", dane=dane))
+        self._crear("ACTA_ALCANCE_ID11.pdf", _acta(sede="EL ROBLE", dane=dane, serial="HX111111AAA/222/r4"))
+        self._crear("ACTA_VISITA_a.pdf", _acta(sede="LA HONDA", dane=dane, serial="HX222222AAA/222/r4"))
+        self._crear("ACTA_VISITA_b.pdf", f"ACTA DE VISITA\nFECHA 01/06/2026\nCODIGO DANE {dane}\n")
+        r = self._correr()
+        self.assertIn("/10_", r["ACTA_VISITA_a.pdf"])     # el nombre de la sede resuelve la duda
+        self.assertIn("/SIN_ID_", r["ACTA_VISITA_b.pdf"])  # sin nombre no se adivina
+        self.assertIn("puede ser de las sedes 10, 11", self._informe(r["ACTA_VISITA_b.pdf"]))
+
+    def test_separado_igual_que_junto(self):
+        """Cada acta queda en la misma carpeta si su sede se procesa sola, con todas, o en otro orden."""
+        sedes = []
+        for i in range(1, 13):
+            municipio = ("SAN RAFAEL", "GUATAPE", "SONSON")[i % 3]
+            nombre = ("CENTRO", "LA HONDA")[i % 2]  # nombres repetidos entre sedes y municipios
+            sede = f"{i:04d}-SEDE{i}-{municipio.replace(' ', '_')}-{nombre.replace(' ', '_')}"
+            sedes.append(sede)
+            self._crear(f"{sede}/ACTA_ALCANCE_ID{i}.pdf", _acta(municipio, nombre, f"HF5097{i:02d}NNG/337/r4", "205667000271"))
+            self._crear(f"{sede}/ACTA_VISITA_2.pdf", _acta(municipio, nombre, f"HX1111{i:02d}AAA/222/r4"))
+            self._crear(f"{sede}/ACTA_ENTREGA.pdf", _ilegible(0 if i < 3 else i))  # 1 y 2: el mismo PDF
+        separado = {}
+        for sede in sedes:
+            separado.update(self._correr(self.entrada / sede))
+        self.assertEqual(len(separado), 36)
+        self.assertEqual(self._correr(), separado)
+        self.assertEqual(self._correr(invertir=True), separado)
+
+        from openpyxl import load_workbook
+        libro = load_workbook(self.reporte)
+        por_id = {}
+        for fila in libro["Final"].iter_rows(min_row=2, values_only=True):
+            por_id.setdefault(fila[0], set()).add(fila[1])
+        self.assertEqual(set(por_id), {str(i) for i in range(1, 13)})  # ninguna sede falta ni sobra
+        self.assertTrue(all(len(c) == 1 for c in por_id.values()), por_id)
+
+
 if __name__ == "__main__":
     unittest.main()

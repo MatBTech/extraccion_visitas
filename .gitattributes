@@ -1,0 +1,2 @@
+# sh no ejecuta el hook con finales de linea de Windows
+.githooks/* text eol=lf

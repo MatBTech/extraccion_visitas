@@ -7,7 +7,7 @@
    y arma <raiz>/REPORTE_GENERAL.xlsx: los EQUIPOS de todas las sedes juntos, por municipio y sede,
    y los PDF sin clasificar.
 
-El ID de la sede sale del nombre del archivo o de una carpeta de sede (0155-SEDE155-…); municipio y sede
+El ID de la sede sale de una carpeta de sede (0155-SEDE155-…) o, si no hay, del nombre del archivo; municipio y sede
 salen del contenido del PDF (o de esa carpeta si el contenido no los trae).
 El municipio se compara con la lista oficial de reglas.json para no duplicarlo por tildes, paréntesis
 ('SAN RAFAEL (ORIENTE)') o errores pequeños del OCR.
@@ -134,13 +134,16 @@ class Estado:
                 except json.JSONDecodeError:
                     continue  # última línea cortada por un apagón: ese PDF se vuelve a procesar
                 self.registros[r["clave"]] = r
-        # Actas ya tomadas por contenido + fecha de su carpeta: lo que se repite con ambos es duplicado.
-        self.por_dup = {r["dup"]: r for r in self.registros.values() if r.get("dup") and r["estado"] == "ACTA"}
+        # Actas ya tomadas por contenido + fecha de su carpeta: si ambos se repiten en la misma sede, es duplicado.
+        self.por_dup: dict[str, dict[str, dict]] = collections.defaultdict(dict)
+        for r in self.registros.values():
+            if r.get("dup") and r["estado"] == "ACTA":
+                self.por_dup[r["dup"]][r["clave"]] = r
 
     def guardar(self, rec: dict) -> None:
         self.registros[rec["clave"]] = rec
         if rec.get("dup") and rec["estado"] == "ACTA":
-            self.por_dup.setdefault(rec["dup"], rec)
+            self.por_dup[rec["dup"]][rec["clave"]] = rec
         with open(self.archivo, "a", encoding="utf-8") as f:
             f.write(json.dumps(rec, ensure_ascii=False) + "\n")
             f.flush()
@@ -168,20 +171,39 @@ def buscar_pdfs(carpeta: Path, estado: Estado, excluir: Path | None = None) -> t
     return todos, pendientes
 
 
+def _municipio(leido: str, reconocido: bool, de_carpeta: dict, municipios: Municipios) -> tuple[str, bool]:
+    """Municipio leído del acta o, si no es uno oficial, el de la carpeta de sede."""
+    if not reconocido and de_carpeta.get("municipio"):
+        oficial = municipios.reconocer(de_carpeta["municipio"])
+        return (oficial, True) if oficial else (leido or de_carpeta["municipio"], False)
+    return leido, reconocido
+
+
 def procesar_pdf(ruta: Path, base: Path, estado: Estado, municipios: Municipios) -> dict:
     """Extrae los datos de un PDF y los anota en el estado. Un error de lectura no se anota: se reintenta."""
     rec: dict[str, object] = {"clave": clave_pdf(ruta), "ruta": str(ruta), "archivo": ruta.name}
     datos = ruta.read_bytes()
     rec["sha"] = sha = hashlib.sha256(datos).hexdigest()
     # Carpetas desde la elegida hasta el PDF: si alguna es de sede (0155-SEDE155-MUNICIPIO-NOMBRE), aporta
-    # ID, municipio y sede cuando el nombre del archivo o el contenido no los traen.
+    # el ID (manda sobre el nombre del archivo: 'ACTA_VISITA_2.pdf' suele ser el número de copia) y, si el
+    # contenido no los trae, el municipio y la sede.
     carpetas = ruta.resolve().relative_to(Path(base).resolve().parent).parts[:-1]
     de_carpeta = next((i for p in reversed(carpetas) if (i := parsear_sede(p))), None) or {}
+    id_nombre = id_desde_nombre(ruta.name)
+    sede_id = de_carpeta.get("id") or id_nombre
     fecha_carpeta = fecha_desde_cadena(carpetas)
     # El mismo PDF bajo otra fecha de carpeta (p. ej. el alcance copiado a SOPORTE TECNICO/06_02_2026) es
-    # otra acta de la sede; con la misma fecha (o sin ella) es una copia.
+    # otra acta de la sede; con la misma fecha (o sin ella) es una copia, salvo que sea de otra sede.
     rec["dup"] = f"{sha}|{fecha_carpeta.isoformat() if fecha_carpeta else ''}"
-    if (orig := estado.por_dup.get(rec["dup"])) and orig["clave"] != rec["clave"]:
+    iguales = [r for r in estado.por_dup[rec["dup"]].values() if r["clave"] != rec["clave"]]
+    orig = next((r for r in iguales if not sede_id or r["id"] == sede_id), None)
+    if not orig and (orig := next((r for r in iguales if not r["id"]), None)):
+        # La copia ya tomada no tenía ID y esta sí: se completa con los datos de esta.
+        municipio, oficial = _municipio(orig["municipio"], orig["municipio_oficial"], de_carpeta, municipios)
+        orig.update(id=sede_id, municipio=municipio, municipio_oficial=oficial,
+                    sede=orig["sede"] or de_carpeta.get("nombre", ""))
+        estado.guardar(orig)
+    if orig:
         rec.update(estado="DUPLICADO", motivo=f"idéntico a {orig['ruta']}")
         estado.guardar(rec)
         return rec
@@ -213,14 +235,13 @@ def procesar_pdf(ruta: Path, base: Path, estado: Estado, municipios: Municipios)
         estado.guardar(rec)
         return rec
 
-    municipio, reconocido = municipios.desde_texto(texto)
-    if not reconocido and de_carpeta.get("municipio"):
-        oficial = municipios.reconocer(de_carpeta["municipio"])
-        municipio, reconocido = (oficial, True) if oficial else (municipio or de_carpeta["municipio"], False)
+    municipio, reconocido = _municipio(*municipios.desde_texto(texto), de_carpeta, municipios)
     dane = m.group(1) if (m := RX_DANE.search(texto)) else ""
     (estado.dir / "textos" / f"{sha}.txt").write_text(texto, encoding="utf-8")
     (estado.dir / "pdfs" / f"{sha}.pdf").write_bytes(datos)  # se mueve a su sede en reorganizar()
-    rec.update(estado="ACTA", tipo=tipo, id=id_desde_nombre(ruta.name) or de_carpeta.get("id", ""), dane=dane,
+    if id_nombre and id_nombre != sede_id:
+        rec["aviso"] = f"el nombre indica la sede {id_nombre} y la carpeta la {sede_id}: se usó la carpeta"
+    rec.update(estado="ACTA", tipo=tipo, id=sede_id, dane=dane,
                municipio=municipio, municipio_oficial=reconocido,
                sede=sede_desde_texto(texto) or de_carpeta.get("nombre", ""),
                fecha=fecha.isoformat() if fecha else "", fuente_fecha=fuente_f, ubicacion="")
@@ -239,19 +260,27 @@ def _seguro(texto: str, largo: int = 60) -> str:
 
 
 def _agrupar(actas: list[dict]) -> dict[str, list[dict]]:
-    """Agrupa por sede. Sin ID en el nombre del archivo se usa el ID de otra acta con el mismo DANE,
-    o con el mismo municipio y nombre de sede (solo si ese nombre apunta a un único ID)."""
-    por_dane, por_nombre = {}, collections.defaultdict(set)
+    """Agrupa por sede. Un acta sin ID toma el de otra con el mismo DANE y/o el mismo municipio y nombre de
+    sede, solo si apuntan a un único ID: con varias candidatas queda sin ID y se anotan en 'candidatas'."""
+    por_dane, por_nombre = collections.defaultdict(set), collections.defaultdict(set)
+
+    def nombre(r):  # con el municipio o la sede sin leer no se puede comparar
+        return (clave_municipio(r["municipio"]), r["sede"]) if r["municipio"] and r["sede"] else None
+
     for r in actas:
         if r["id"]:
-            if r["dane"]:
-                por_dane[r["dane"]] = r["id"]
-            por_nombre[(clave_municipio(r["municipio"]), r["sede"])].add(r["id"])
+            por_dane[r["dane"]].add(r["id"])
+            por_nombre[nombre(r)].add(r["id"])
     grupos = collections.defaultdict(list)
     for r in actas:
-        ids = por_nombre.get((clave_municipio(r["municipio"]), r["sede"]), set())
-        r["id_final"] = r["id"] or por_dane.get(r["dane"]) or (next(iter(ids)) if len(ids) == 1 else "")
-        grupos[r["id_final"] or f"SINID|{clave_municipio(r['municipio'])}|{r['sede']}"].append(r)
+        ids_dane = por_dane.get(r["dane"], set()) if r["dane"] else set()
+        ids_nombre = por_nombre.get(nombre(r), set()) if nombre(r) else set()
+        comunes = ids_dane & ids_nombre
+        ids = comunes or ids_dane | ids_nombre
+        r["id_final"] = r["id"] or (next(iter(ids)) if len(ids) == 1 else "")
+        r["candidatas"] = [] if r["id_final"] else sorted(ids, key=int)
+        # Sin ID ni nombre legible, cada PDF va aparte: juntarlos mezclaría equipos de sedes distintas.
+        grupos[r["id_final"] or f"SINID|{nombre(r) or r['sha']}"].append(r)
     return grupos
 
 
@@ -307,8 +336,13 @@ def reorganizar(estado: Estado, reglas: dict) -> dict:
     Devuelve {'sedes': n, 'reporte': ruta del Excel general}."""
     actas = [r for r in estado.registros.values() if r["estado"] == "ACTA"]
     _unificar_no_reconocidos(actas)
+    grupos = _agrupar(actas)
+    ids_por_pdf = collections.defaultdict(set)
+    for r in actas:
+        if r["id_final"]:
+            ids_por_pdf[r["sha"]].add(r["id_final"])
     sedes, libros = 0, []  # libros: EQUIPOS_<ID>.xlsx de cada sede, ordenados por municipio y sede
-    for clave, grupo in sorted(_agrupar(actas).items(), key=lambda kv: (
+    for clave, grupo in sorted(grupos.items(), key=lambda kv: (
             normalizar(_mas_comun([r["municipio"] for r in kv[1]])), _mas_comun([r["sede"] for r in kv[1]]), kv[0])):
         oficiales = [r["municipio"] for r in grupo if r["municipio_oficial"]]
         municipio = _mas_comun(oficiales) or _mas_comun([r["municipio"] for r in grupo])
@@ -317,6 +351,8 @@ def reorganizar(estado: Estado, reglas: dict) -> dict:
         revisar = []
         if not sede_id:
             revisar.append("sin ID en el nombre de los archivos")
+        if candidatas := sorted({c for r in grupo for c in r["candidatas"]}, key=int):
+            revisar.append(f"puede ser de las sedes {', '.join(candidatas)}: no se asignó a ninguna")
         if not municipio:
             revisar.append("municipio no encontrado en las actas")
         elif not oficiales:
@@ -326,9 +362,14 @@ def reorganizar(estado: Estado, reglas: dict) -> dict:
         if len(nombres := {r["sede"] for r in grupo if r["sede"]}) > 1:
             revisar.append("las actas indican nombres de sede distintos: " + ", ".join(sorted(nombres)))
         revisar += [f"{r['archivo']}: sin fecha" for r in grupo if not r["fecha"]]
+        revisar += [f"{r['archivo']}: {r['aviso']}" for r in grupo if r.get("aviso")]
+        revisar += [f"{r['archivo']}: el mismo PDF también está en la sede {', '.join(sorted(otras, key=int))}"
+                    for r in grupo if sede_id and (otras := ids_por_pdf[r["sha"]] - {sede_id})]
 
         mun_carpeta = _seguro(normalizar(municipio).replace(" ", "_")) if municipio else "SIN_MUNICIPIO"
         sede_carpeta = _seguro(f"{sede_id or 'SIN_ID'}_{nombre or 'SIN_NOMBRE'}")
+        if not sede_id and not (municipio and nombre):  # un PDF por carpeta: el nombre del archivo ayuda a ubicarlo
+            sede_carpeta = _seguro(f"SIN_ID_{Path(grupo[0]['archivo']).stem}", 45) + f"_{grupo[0]['sha'][:8]}"
         carpeta = estado.raiz / mun_carpeta / sede_carpeta
         # 'carpeta' es la columna Carpeta del Excel: con el municipio, el consolidado se lee agrupado.
         info = {"id": sede_id or "SIN_ID", "nombre": nombre, "municipio": municipio,
@@ -370,7 +411,7 @@ def reorganizar(estado: Estado, reglas: dict) -> dict:
                 log.warning("No se pudo escribir %s: %s", carpeta / nombre_archivo, _err(e))
         if libro := archivos.get(f"EQUIPOS_{info['id']}.xlsx"):
             libros.append(libro)
-        sedes += 1
+        sedes += bool(sede_id or (municipio and nombre))  # un PDF sin identificar no es una sede
 
     sin_clasificar = [[r["ruta"], r["estado"], r.get("motivo", "")] for r in estado.registros.values()
                       if r["estado"] in ("NO_ES_ACTA", "PDF_NO_ABRE", "DUPLICADO")]

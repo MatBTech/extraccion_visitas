@@ -75,10 +75,10 @@ Después indica cuántos PDFs encontró y deja elegir entre procesar **todos** o
 ### Cómo identifica cada acta
 
 - **Qué PDFs revisa:** todos los de la carpeta y sus subcarpetas, estén o no en las ubicaciones de `reglas.json`. Las carpetas `EXTRACCION_*` (resultados anteriores) se ignoran.
-- **Duplicados:** un PDF idéntico a otro **con la misma fecha de carpeta** (o sin ella) es una copia y va a *Sin clasificar*. Si está bajo otra fecha de carpeta (por ejemplo, el alcance copiado a `SOPORTE TECNICO\06_02_2026`), se toma como otra acta de la sede, con esa fecha.
-- **Qué lee de cada PDF:** el **tipo** sale del nombre (`ACTA_ALCANCE…`, `ACTA_VISITA…`) o, si no, del título del PDF. Si el PDF está escaneado y su nombre trae el tipo sin la palabra ACTA (`VISITA 155.pdf`), también se toma. El **ID** sale del nombre del archivo (`ID#155`, `ID155`, `ACTA_VISITA_155`) o de la carpeta de sede en la que esté, porque no aparece dentro del PDF. El **municipio** y la **sede** salen del contenido (`MUNICIPIO …`, `NOMBRE INSTITUCIÓN O SEDE EDUCATIVA …`, `NOMBRE DEL ESTABLECIMIENTO …`) o, si no, de la carpeta de sede. La **fecha** sale como en el resto del programa.
+- **Duplicados:** un PDF idéntico a otro **con la misma fecha de carpeta** (o sin ella) dentro de la misma sede es una copia y va a *Sin clasificar*. Si está en dos sedes, se conserva en ambas y el informe lo avisa. Si está bajo otra fecha de carpeta (por ejemplo, el alcance copiado a `SOPORTE TECNICO\06_02_2026`), se toma como otra acta de la sede, con esa fecha.
+- **Qué lee de cada PDF:** el **tipo** sale del nombre (`ACTA_ALCANCE…`, `ACTA_VISITA…`) o, si no, del título del PDF. Si el PDF está escaneado y su nombre trae el tipo sin la palabra ACTA (`VISITA 155.pdf`), también se toma. El **ID** sale de la carpeta de sede en la que esté o, si no está en ninguna, del nombre del archivo (`ID#155`, `ID155`, `ACTA_VISITA_155`), porque no aparece dentro del PDF. Si la carpeta y el nombre no coinciden, manda la carpeta y el informe lo avisa. El **municipio** y la **sede** salen del contenido (`MUNICIPIO …`, `NOMBRE INSTITUCIÓN O SEDE EDUCATIVA …`, `NOMBRE DEL ESTABLECIMIENTO …`) o, si no, de la carpeta de sede. La **fecha** sale como en el resto del programa.
 - **Municipios sin duplicar:** el municipio leído se compara con la lista oficial de los 125 municipios de Antioquia (`municipios` y `alias_municipios` en `reglas.json`). Da igual que venga con o sin tildes, en mayúsculas, con `(ORIENTE)` o con errores pequeños del OCR: `San Rafael`, `SAN RAFAEL (ORIENTE)` y `SAN RAFAFL` van a la misma carpeta. Si un municipio no está en la lista, se conserva tal como se leyó, los parecidos se unen y la sede queda marcada para revisar.
-- **Actas sin ID:** se asignan a la sede de otra acta con el mismo código DANE, o con el mismo municipio y nombre de sede (solo si ese nombre corresponde a un único ID). Si no, van a `<MUNICIPIO>\SIN_ID_<SEDE>`.
+- **Actas sin ID:** se asignan a la sede de otra acta con el mismo código DANE, o con el mismo municipio y nombre de sede, solo si corresponden a un único ID. Si no, van a `<MUNICIPIO>\SIN_ID_<SEDE>` y el informe indica las sedes posibles. Si tampoco se lee el municipio o la sede, cada PDF va en su propia carpeta `SIN_ID_<ARCHIVO>_<código>`, para no mezclar equipos de sedes distintas.
 - **Tipo de cada acta en el análisis de equipos:** como no siempre hay carpetas de origen, las visitas y los alcances se leen como soportes (sus observaciones describen cambios de serial) y la entrega como la instalación original.
 
 ### Logs
@@ -188,3 +188,11 @@ Solo cuentan las Releases publicadas: un tag sin Release, un borrador (*draft*) 
 ```powershell
 .venv\Scripts\python.exe -m unittest discover -s tests -v
 ```
+
+Para que se ejecuten solas antes de cada `git push` (y lo cancelen si alguna falla), activa el hook una vez en cada equipo de desarrollo:
+
+```powershell
+git config core.hooksPath .githooks
+```
+
+Prueba los archivos tal como están en la carpeta, no el commit: antes de subir, comprueba con `git status` que no falte nada por incluir.
