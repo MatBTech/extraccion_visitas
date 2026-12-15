@@ -166,7 +166,7 @@ def _fecha_fila(f: dict):
     return None if f["FECHA_ACTA"] == "FECHA_PENDIENTE" else dt.datetime.strptime(f["FECHA_ACTA"], "%d-%m-%Y").date()
 
 
-def _tablas_equipos(res: ResultadoSede, reglas: dict, textos: dict[str, str] | None = None) -> list[tuple[str, bytes]]:
+def _tablas_equipos(res: ResultadoSede, reglas: dict, textos: dict[str, str | None] | None = None) -> list[tuple[str, bytes]]:
     """EQUIPOS_<id>.xlsx (equipos del alcance/entrega más reciente + cambios de serial de los soportes)
     e INFORME_<id>.txt (cambios frente a las actas anteriores).
     textos: texto ya extraído de cada acta (modo masivo), para no volver a leer ni hacer OCR."""

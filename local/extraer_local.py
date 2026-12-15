@@ -176,7 +176,7 @@ def main() -> None:
         except OSError as e:
             # _estado se conserva: lo procesado no se pierde aunque el reporte no se haya podido escribir.
             log.error("No se pudo escribir en %s: %s. Revisa que la carpeta exista y que el antivirus o el "
-                      "'Acceso controlado a carpetas' de Windows no bloqueen Python.", salida, e)
+                    "'Acceso controlado a carpetas' de Windows no bloqueen Python.", salida, e)
             hubo_ilegibles = True
         else:
             shutil.rmtree(estado.dir, ignore_errors=True)  # copias de trabajo; las actas ya están en su sede

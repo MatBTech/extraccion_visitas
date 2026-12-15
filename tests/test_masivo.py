@@ -192,6 +192,12 @@ class TestMasivo(unittest.TestCase):
         reorganizar(Estado(self.salida), REGLAS)
         self.assertTrue((self.salida / "REPORTE_GENERAL.xlsx").exists())
 
+    def test_sede_con_caracteres_no_validos_en_windows(self):
+        _pdf(self.entrada / "ACTA_ALCANCE_ID30.pdf", ALCANCE_20.replace("CENTRO", 'C.E.R. "EL ROBLE": SEDE <2>?*|'))
+        self._procesar()
+        carpeta = self.salida / "GUATAPE" / "30_C.E.R._EL_ROBLE_SEDE_2"
+        self.assertEqual([p.name for p in carpeta.glob("*.pdf")], ["ALCANCE_30_C.E.R._EL_ROBLE_SEDE_2_10-03-2026.pdf"])
+
     def test_volver_a_ejecutar_no_duplica_ni_mueve(self):
         self._procesar()
         antes = sorted(p.relative_to(self.salida) for p in self.salida.rglob("*.pdf"))

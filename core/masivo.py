@@ -286,7 +286,9 @@ def _mover(estado: Estado, r: dict, carpeta: Path, info: dict, fecha) -> None:
         return
     carpeta.mkdir(parents=True, exist_ok=True)
     usados = {p.name for p in carpeta.iterdir()}  # incluye archivos que aún no se han movido de aquí
-    destino = carpeta / _nombre_salida(r["tipo"], info, fecha, usados)
+    # La sede viene del texto/OCR del acta: puede traer comillas, ':' o '?', que Windows no admite en un archivo.
+    sede = {**info, "nombre": _seguro(info["nombre"]) if info["nombre"] else ""}
+    destino = carpeta / _nombre_salida(r["tipo"], sede, fecha, usados)
     if actual.parent == estado.dir / "pdfs":  # copia: dos actas con otra fecha de carpeta comparten el PDF
         shutil.copy2(actual, destino)
     else:
