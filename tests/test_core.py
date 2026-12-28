@@ -65,6 +65,26 @@ class TestEquipos(unittest.TestCase):
         self.assertEqual(filas["E2404073229"], ("UPS interactiva 750VA", "Epcom"))
         self.assertNotIn("241A151F1473", filas)  # el contrato no es un serial
 
+    def test_ningun_serial_se_pierde(self):
+        texto = ("Nombres y Seriales de los dispositivos instalados; DANE: 105002000123\n"
+                 "SERIAL_UPS_EPCOM 240422511003\nX#R%Q? W4ZD12PRQRVS\nMaría correo@gmail.com\n3105375735\n"
+                 "NOMBRE DE LA RED (Interna): GOBANT")
+        filas = {f["Serial"]: f["Nombre"] for f in equipos_desde_texto(texto, REGLAS)}
+        # Serial solo con números (UPS Epcom) y serial con el nombre ilegible: ninguno se descarta.
+        self.assertEqual(filas, {"240422511003": "UPS interactiva 750VA", "W4ZD12PRQRVS": "Sin identificar"})
+
+    def test_equipo_sin_serial_legible_queda_con_nota(self):
+        from openpyxl import load_workbook
+
+        acta = {"archivo": "A.pdf", "tipo": "ALCANCE", "fecha": dt.date(2026, 2, 6),
+                "equipos": [{"Nombre": "Sin identificar", "Marca": "N/A", "Serial": "W4ZD12PRQRVS", "Original": ""}]}
+        libro = load_workbook(io.BytesIO(excel_bytes({"id": "1"}, acta, faltan=["Router"])))
+        final = {f[2]: f for f in libro["Final"].iter_rows(min_row=2, values_only=True)}
+        self.assertEqual(final["Router"][7], "Serial no leído")
+        self.assertIn("revisar el PDF", final["Router"][12])
+        self.assertIn("revisar el PDF", final["Sin identificar"][12])
+        self.assertEqual(len(list(libro["Equipos"].iter_rows(min_row=2))), 1)  # la hoja Equipos solo lo leído
+
     def test_conserva_la_mas_reciente_e_informa_la_anterior(self):
         alcance = {"archivo": "A.pdf", "tipo": "ALCANCE", "fecha": dt.date(2026, 2, 6),
                    "equipos": equipos_desde_texto(ALCANCE, REGLAS)}

@@ -145,7 +145,7 @@ def procesar_carpeta(carpeta: Path, estado, municipios) -> bool:
     return True
 
 
-def guardar_correcciones(nuevas: list[dict], vistos: set[str]) -> None:
+def guardar_correcciones(nuevas: list[dict], vistos: set[str], equipos: list[str]) -> None:
     """Actualiza CORRECCIONES.xlsx sin perder lo escrito a mano, aunque se haya editado durante el análisis."""
     from core.masivo import cargar_correcciones, escribir_correcciones
 
@@ -153,7 +153,7 @@ def guardar_correcciones(nuevas: list[dict], vistos: set[str]) -> None:
         existentes = cargar_correcciones(CORRECCIONES)  # se relee: pudo editarse mientras se procesaba
         if not (nuevas or existentes):
             return
-        ruta = escribir_correcciones(CORRECCIONES, existentes, nuevas, vistos)
+        ruta = escribir_correcciones(CORRECCIONES, existentes, nuevas, vistos, equipos)
     except Exception as e:  # noqa: BLE001 - los resultados ya están escritos; solo falta esta lista
         log.error("No se pudo actualizar %s: %s. Ciérralo si está abierto y vuelve a ejecutar.", CORRECCIONES, e)
         return
@@ -219,7 +219,8 @@ def main() -> None:
             print(f"Resultados en {salida}\nReporte general: {resultado['reporte']}")
             if correcciones is not None:
                 guardar_correcciones(resultado["correcciones"], {r["sha"] for r in estado.registros.values()
-                                                                 if r["estado"] != "PDF_NO_ABRE"})  # no analizado
+                                                                 if r["estado"] != "PDF_NO_ABRE"},  # no analizado
+                                     resultado["equipos"])
             hubo_ilegibles |= bool(conteo.get("PDF_NO_ABRE"))
         if elegir("Análisis terminado. ¿Qué quieres hacer ahora?",
                   ["Iniciar un nuevo análisis", "Salir"]) == 2:

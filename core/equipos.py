@@ -18,6 +18,7 @@ import unicodedata
 INICIO = re.compile(r"SERIAL", re.IGNORECASE)            # la tabla va tras la primera mención de "serial"
 FIN = re.compile(r"NOMBRE\s+DE\s+LA\s+RED", re.IGNORECASE)
 COLUMNAS_TABLA = ["Fuente", "Fecha", "Nombre", "Marca", "Serial"]
+SIN_IDENTIFICAR = "Sin identificar"
 TITULOS = {"Coincide": "Coinciden", "Cambia de nombre": "Cambian de nombre",
            "No aparece": "No aparecen en el acta actual", "Nuevo": "Nuevos en el acta actual"}
 
@@ -33,8 +34,10 @@ def _llave_serial(serial: str) -> str:
     return serial.upper().replace("O", "0").replace("I", "1")
 
 
-def _es_serial(token: str, excluir: set[str]) -> bool:
+def _es_serial(token: str, excluir: set[str], solo_digitos: bool = False) -> bool:
     t = token.upper()
+    if solo_digitos and len(t) >= 10 and t.isdigit() and t not in excluir:  # p. ej. UPS Epcom 240422511003
+        return True
     return (len(t) >= 8 and bool(re.fullmatch(r"[A-Z0-9/\-]+", t)) and bool(re.search(r"[A-Z]", t))
             and bool(re.search(r"\d", t)) and t not in excluir)
 
@@ -58,9 +61,9 @@ def equipos_desde_texto(texto: str, reglas: dict) -> list[dict]:
     fin = FIN.search(texto, ini.end())
     seccion = texto[ini.end():fin.start() if fin else len(texto)].replace("|", " ")
     # El número de contrato del encabezado de cada página parece un serial.
-    excluir = {c.upper() for c in re.findall(r"CONTRATO\s+(\S+)", texto, re.IGNORECASE)}
+    excluir = {c.upper() for c in re.findall(r"(?:CONTRATO|DANE)\s*:?\s*(\S+)", texto, re.IGNORECASE)}
     tokens = [t.strip(".,;:()[]\"'") for t in seccion.split()]
-    indices = [i for i, t in enumerate(tokens) if _es_serial(t, excluir)]
+    indices = [i for i, t in enumerate(tokens) if _es_serial(t, excluir, solo_digitos=True)]
     marcas = [{"marca": m, "claves": [k]} for k, m in reglas["marcas"].items()]
 
     filas, previo = [], 0
@@ -71,7 +74,11 @@ def equipos_desde_texto(texto: str, reglas: dict) -> list[dict]:
         despues = _clave("".join(tokens[i + 1:siguiente]))
         previo = i + 1
         equipo, clave = _ultima_clave(antes, reglas["equipos"], "claves")
-        if equipo is None:
+        if equipo is None:  # nombre ilegible (OCR): se conserva el serial para revisarlo a mano
+            if tokens[i].isdigit():  # solo números y sin equipo al lado: teléfono de la firma, no un serial
+                continue
+            filas.append({"Nombre": SIN_IDENTIFICAR, "Marca": "N/A", "Serial": tokens[i].upper(),
+                          "Original": " ".join(fila_tokens[-3:])})
             continue
         # Tras el serial solo vale lo que va antes del siguiente equipo (p. ej. "STAR" | "LINK" partido por el OCR).
         corte = min([p for op in reglas["equipos"] for c in op["claves"] if (p := despues.find(c)) >= 0],
@@ -83,6 +90,17 @@ def equipos_desde_texto(texto: str, reglas: dict) -> list[dict]:
         filas.append({"Nombre": equipo["nombre"], "Marca": marca["marca"] if marca else "N/A",
                       "Serial": tokens[i].upper(), "Original": original})
     return filas
+
+
+def corregir_equipos(lista: list[dict], manual: dict[str, list[str]]) -> list[dict]:
+    """Aplica los seriales escritos a mano (CORRECCIONES.xlsx): reemplazan los leídos de ese equipo, y los
+    'Sin identificar' del acta salen (quien corrigió ya revisó el PDF)."""
+    marcas = {e["Nombre"]: e["Marca"] for e in lista if e["Marca"] != "N/A"}
+    salida = [e for e in lista if e["Nombre"] not in manual and e["Nombre"] != SIN_IDENTIFICAR]
+    for nombre, seriales in manual.items():
+        salida += [{"Nombre": nombre, "Marca": marcas.get(nombre, "N/A"), "Serial": s, "Original": "CORRECCIONES"}
+                   for s in seriales]
+    return salida
 
 
 def comparar(actas: list[dict]) -> tuple[dict, list[dict]]:
@@ -202,7 +220,7 @@ def seguir_cambios(actas: list[dict], cambios: list[dict]) -> None:
             conocidos.setdefault(_llave_serial(ins), c["Fecha"] or dt.date.min)
 
 
-def consolidado(actual: dict | None, cambios: list[dict]) -> list[dict]:
+def consolidado(actual: dict | None, cambios: list[dict], faltan: list[str] = ()) -> list[dict]:
     """Una fila por equipo con su historia completa de seriales (cambios ya en orden de fecha).
 
     Parte de cada equipo del acta base (alcance/entrega más reciente), busca hacia atrás los cambios que
@@ -238,6 +256,8 @@ def consolidado(actual: dict | None, cambios: list[dict]) -> list[dict]:
         hist = atras
         final = adelante(e["Serial"], e["Nombre"], hist)
         filas.append(fila(e["Nombre"], e["Marca"], f"{actual['tipo']} {_txt(actual['fecha'])}", hist, final))
+    for nombre in faltan if actual else []:  # equipos sin serial legible en el acta base: van con nota
+        filas.append({**fila(nombre, "", f"{actual['tipo']} {_txt(actual['fecha'])}", [], ""), "Falta": True})
     for i, c in enumerate(cambios):
         if i not in usados:
             usados.add(i)
@@ -263,6 +283,11 @@ def _filas_final(filas: list[dict]) -> list[list]:
         historial = " | ".join(f"{_txt(c['Fecha'])}: {c['Serial retirado'] or '?'} → {c['Serial instalado'] or '?'}"
                                f" ({c['Acta']})" for c in h)
         revisar = [c["Verificación"] for c in h if c["Verificación"] != "OK"]
+        if f.get("Falta"):
+            estado = "Serial no leído"
+            revisar.append("no se leyó su serial en el acta: revisar el PDF")
+        if f["Equipo"] == SIN_IDENTIFICAR:
+            revisar.append("no se reconoció qué equipo es: revisar el PDF")
         salida.append([f["Equipo"], f["Marca"], f["Base"], f["Original"], f["Actual"], estado, n,
                        _txt(h[-1]["Fecha"]) if h else "", h[-1]["Acta"] if h else "", historial,
                        "; ".join(revisar) if revisar else "OK"])
@@ -288,7 +313,8 @@ def _hoja(libro, titulo: str, columnas: list[str], filas: list[list], primera: b
     hoja.freeze_panes = "A2"
 
 
-def excel_bytes(sede: dict, actual: dict | None, cambios: list[dict] = (), observaciones: list[dict] = ()) -> bytes:
+def excel_bytes(sede: dict, actual: dict | None, cambios: list[dict] = (), observaciones: list[dict] = (),
+                faltan: list[str] = ()) -> bytes:
     """Hojas, todas con ID y Carpeta de la sede al inicio:
     'Final' (cada equipo con su serial original, actual e historial completo; también los que no cambian),
     'Equipos' (acta de alcance/entrega más reciente, con el serial vigente tras los soportes),
@@ -297,7 +323,7 @@ def excel_bytes(sede: dict, actual: dict | None, cambios: list[dict] = (), obser
 
     pre = [sede["id"], sede.get("carpeta", sede.get("estandar", ""))]
     cols = ["ID", "Carpeta"]
-    final = consolidado(actual, list(cambios))
+    final = consolidado(actual, list(cambios), faltan)
     libro = Workbook()
     _hoja(libro, "Final", cols + COLUMNAS_FINAL, [pre + f for f in _filas_final(final)], primera=True)
     equipos = actual["equipos"] if actual else []

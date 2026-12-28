@@ -148,7 +148,11 @@ class TestMasivo(unittest.TestCase):
 
         from openpyxl import load_workbook
         libro = load_workbook(res["reporte"])
-        self.assertEqual(libro.sheetnames, ["Final", "Equipos", "Cambios de serial", "Observaciones", "Sin clasificar"])
+        self.assertEqual(libro.sheetnames, ["Final", "Equipos", "Cambios de serial", "Observaciones", "Sin clasificar",
+                                            "Revisar"])
+        # Lo que dice el INFORME de cada sede también queda en la hoja Revisar.
+        notas = [f for f in libro["Revisar"].iter_rows(min_row=2, values_only=True) if f[0] == "155"]
+        self.assertTrue(notas and all(n[2] in informe for n in notas))
         final = list(libro["Final"].iter_rows(min_row=2, values_only=True))
         # Todas las sedes juntas, por municipio (Guatapé antes que San Rafael) y sede.
         self.assertEqual(list(dict.fromkeys(f[1] for f in final)), ["GUATAPE\\20_CENTRO", "SAN_RAFAEL\\155_QUEBRADONA"])
@@ -368,7 +372,7 @@ class TestCorrecciones(unittest.TestCase):
                 procesar_pdf(pdf, self.entrada, estado, MUNICIPIOS)
             res = reorganizar(estado, REGLAS)
         escribir_correcciones(self.ruta, estado.correcciones, res["correcciones"],
-                              {r["sha"] for r in estado.registros.values()})
+                              {r["sha"] for r in estado.registros.values()}, res["equipos"])
         return estado, {r["archivo"]: r for r in estado.registros.values()}
 
     def test_lo_escrito_a_mano_se_aplica_en_la_siguiente_ejecucion_y_se_conserva(self):
@@ -427,6 +431,41 @@ class TestCorrecciones(unittest.TestCase):
     def test_municipio_sugerido(self):
         self.assertEqual(MUNICIPIOS.sugerir("GUATAPEE"), "Guatapé")
         self.assertEqual(MUNICIPIOS.sugerir(""), "")
+
+    def test_seriales_que_faltan_se_escriben_en_las_columnas_de_equipos(self):
+        from openpyxl import load_workbook
+
+        _pdf(self.entrada / "ACTA_ALCANCE_ID155.pdf", ALCANCE_155)  # solo trae Router y AP Outdoor
+        self._correr("EXTRACCION_1")
+        fila = next(iter(cargar_correcciones(self.ruta).values()))
+        self.assertIn("no se leyó el serial de", fila["Problema"])
+        self.assertIn("UPS interactiva 750VA", fila)  # hay columna para cada equipo
+
+        libro = load_workbook(self.ruta)
+        hoja = libro.active
+        col = {c.value: c.column for c in hoja[1]}
+        for nombre in REGLAS["equipos"]:
+            if nombre["nombre"] not in ("Router", "AP Outdoor"):
+                hoja.cell(2, col[nombre["nombre"]], "G1T04HB002526, G1T04HB002547" if nombre["nombre"] == "Punto PoE"
+                          else 240422511003 if nombre["nombre"].startswith("UPS") else "X1234567890")
+        hoja.cell(2, col["Router"], "hf000000aaa/337/r4")  # también reemplaza un serial mal leído
+        libro.save(self.ruta)
+
+        estado, _ = self._correr("EXTRACCION_2")
+        final = load_workbook(next(estado.raiz.rglob("EQUIPOS_155.xlsx")))["Final"]
+        seriales = {(f[2], f[5]) for f in final.iter_rows(min_row=2, values_only=True)}
+        self.assertIn(("Router", "HF000000AAA/337/R4"), seriales)
+        self.assertIn(("UPS interactiva 750VA", "240422511003"), seriales)
+        self.assertIn(("Punto PoE", "G1T04HB002547"), seriales)
+        self.assertNotIn(("Router", "HF509772NNG/337/R4"), seriales)
+        fila = next(iter(cargar_correcciones(self.ruta).values()))
+        self.assertEqual(fila["Problema"], "sin problemas en la última ejecución")
+        self.assertEqual(fila["Router"], "hf000000aaa/337/r4")  # lo escrito se conserva
+
+    def test_pdf_danado_se_reintenta_y_no_pasa_por_no_acta(self):
+        (self.entrada / "scan002.pdf").write_bytes(b"%PDF-1.4 cortado")
+        _, recs = self._correr("EXTRACCION_1")
+        self.assertEqual(recs["scan002.pdf"]["estado"], "PDF_NO_ABRE")
 
 
 if __name__ == "__main__":

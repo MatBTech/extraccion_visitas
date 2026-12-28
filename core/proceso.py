@@ -16,8 +16,9 @@ from collections.abc import Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from .equipos import (_filas_final, cambios_desde_observaciones, comparar, consolidado, equipos_desde_texto,
-                      excel_bytes, informe_bytes, observaciones_desde_texto, seguir_cambios)
+from .equipos import (SIN_IDENTIFICAR, _filas_final, cambios_desde_observaciones, comparar, consolidado,
+                      corregir_equipos, equipos_desde_texto, excel_bytes, informe_bytes, observaciones_desde_texto,
+                      seguir_cambios)
 from .fechas import extraer_fecha_pdf, texto_pdf
 from .texto import carpeta_sede, clave_carpeta, es_acta, fecha_desde_cadena, fecha_desde_nombre
 
@@ -36,10 +37,14 @@ class ResultadoSede:
     log: list[str] = field(default_factory=list)
     error: str | None = None
     final: list[list] = field(default_factory=list)  # filas de la hoja 'Final' (para el reporte general)
+    avisos: list[str] = field(default_factory=list)  # advertencias, para el informe y la hoja 'Revisar'
+    por_corregir: dict[str, list[str]] = field(default_factory=dict)  # equipos por acta, para CORRECCIONES.xlsx
 
     def registrar(self, mensaje: str, nivel: int = logging.INFO) -> None:
         linea = f"[{self.info.get('id', '?')}] {mensaje}"
         self.log.append(linea)
+        if nivel >= logging.WARNING:
+            self.avisos.append(mensaje)
         log.log(nivel, linea, stacklevel=2)  # muestra la línea que llamó, no esta
 
 
@@ -166,10 +171,12 @@ def _fecha_fila(f: dict):
     return None if f["FECHA_ACTA"] == "FECHA_PENDIENTE" else dt.datetime.strptime(f["FECHA_ACTA"], "%d-%m-%Y").date()
 
 
-def _tablas_equipos(res: ResultadoSede, reglas: dict, textos: dict[str, str | None] | None = None) -> list[tuple[str, bytes]]:
+def _tablas_equipos(res: ResultadoSede, reglas: dict, textos: dict[str, str | None] | None = None,
+                    corregidos: dict[str, dict[str, list[str]]] | None = None) -> list[tuple[str, bytes]]:
     """EQUIPOS_<id>.xlsx (equipos del alcance/entrega más reciente + cambios de serial de los soportes)
     e INFORME_<id>.txt (cambios frente a las actas anteriores).
-    textos: texto ya extraído de cada acta (modo masivo), para no volver a leer ni hacer OCR."""
+    textos: texto ya extraído de cada acta (modo masivo), para no volver a leer ni hacer OCR.
+    corregidos: por acta, {equipo: [seriales]} escritos a mano en CORRECCIONES.xlsx (modo masivo)."""
     datos = dict(res.archivos)
     textos = dict(textos or {})
 
@@ -185,15 +192,34 @@ def _tablas_equipos(res: ResultadoSede, reglas: dict, textos: dict[str, str | No
 
     filas = [f for f in res.filas if f["NOMBRE_NORMALIZADO"]]  # sin duplicados ni fallos de lectura
     actas = []
+
+    def revisar(archivo: str, aviso: str, correccion: str) -> None:
+        res.registrar(f"{archivo}: {aviso}: revisar el PDF", logging.WARNING)
+        res.por_corregir.setdefault(archivo, []).append(f"{aviso}: {correccion}")
+
     for f in filas:
-        if f["TIPO_ACTA"] not in ("ALCANCE", "ENTREGA") or (t := texto(f)) is None:
+        if f["TIPO_ACTA"] not in ("ALCANCE", "ENTREGA"):
             continue
-        lista = equipos_desde_texto(t, reglas)
+        archivo = f["NOMBRE_NORMALIZADO"]
+        manual = (corregidos or {}).get(archivo)
+        if (t := texto(f)) is None and not manual:
+            continue
+        lista = equipos_desde_texto(t, reglas) if t else []
+        if manual:
+            lista = corregir_equipos(lista, manual)
         if not lista:
-            res.registrar(f"sin equipos con serial en {f['NOMBRE_NORMALIZADO']}")
+            revisar(archivo, "no se leyó ningún equipo con serial (¿escaneado ilegible?)",
+                    "escribe el serial de cada equipo en su columna")
             continue
-        actas.append({"archivo": f["NOMBRE_NORMALIZADO"], "tipo": f["TIPO_ACTA"], "fecha": _fecha_fila(f),
-                      "equipos": lista})
+        leidos = {e["Nombre"] for e in lista}
+        faltan = [e["nombre"] for e in reglas["equipos"] if e["nombre"] not in leidos]
+        if faltan:
+            revisar(archivo, f"no se leyó el serial de {', '.join(faltan)}", "escríbelo en la columna del equipo")
+        if sin := [e["Serial"] for e in lista if e["Nombre"] == SIN_IDENTIFICAR]:
+            revisar(archivo, f"seriales sin equipo reconocido ({', '.join(sin)})",
+                    "escribe cada serial en la columna de su equipo")
+        actas.append({"archivo": archivo, "tipo": f["TIPO_ACTA"], "fecha": _fecha_fila(f), "equipos": lista,
+                      "faltan": faltan})
 
     # Un acta en soporte idéntica a otra (p. ej. el alcance copiado de DESPUES) se marca DUPLICADO y no se
     # copia; igual se leen sus observaciones, desde la fila del archivo que sí se copió.
@@ -230,8 +256,10 @@ def _tablas_equipos(res: ResultadoSede, reglas: dict, textos: dict[str, str | No
     res.registrar(f"{len(cambios_serial)} cambios de serial en {len(observaciones)} actas de soporte")
 
     actual, cambios = comparar(actas) if actas else (None, [])
-    res.final = _filas_final(consolidado(actual, list(cambios_serial)))
-    salida = [(f"EQUIPOS_{res.info['id']}.xlsx", excel_bytes(res.info, actual, cambios_serial, observaciones))]
+    faltan = actual["faltan"] if actual else []
+    res.final = _filas_final(consolidado(actual, list(cambios_serial), faltan))
+    salida = [(f"EQUIPOS_{res.info['id']}.xlsx",
+               excel_bytes(res.info, actual, cambios_serial, observaciones, faltan))]
     if actual:
         salida.append((f"INFORME_{res.info['id']}.txt", informe_bytes(res.info["id"], actual, cambios)))
     return salida

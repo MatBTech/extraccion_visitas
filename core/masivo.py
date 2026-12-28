@@ -24,6 +24,7 @@ import logging
 import os
 import re
 import shutil
+from collections.abc import Sequence
 from pathlib import Path
 
 from .equipos import _hoja, excel_consolidado
@@ -168,6 +169,7 @@ class Estado:
 COLUMNAS_CORRECCION = ["Archivo", "Problema", "Leído del PDF", "ID", "Fecha", "Municipio", "Municipio sugerido",
                        "Sede", "Tipo", "Ruta", "Hash"]
 EDITABLES = ("ID", "Fecha", "Municipio", "Sede", "Tipo")
+# Además, una columna por equipo de reglas.json (después de Tipo) con su serial; varios separados por coma.
 
 
 def cargar_correcciones(ruta: Path) -> dict[str, dict]:
@@ -178,7 +180,7 @@ def cargar_correcciones(ruta: Path) -> dict[str, dict]:
 
     libro = load_workbook(ruta, read_only=True)
     try:
-        filas = libro.active.iter_rows(values_only=True)
+        filas = libro.worksheets[0].iter_rows(values_only=True)
         cabecera = [str(c or "") for c in next(filas, ())]
         salida = {}
         for valores in filas:
@@ -221,21 +223,35 @@ def _correccion(estado: Estado, sha: str, archivo: str) -> dict:
     return salida
 
 
-def escribir_correcciones(ruta: Path, existentes: dict[str, dict], nuevas: list[dict], vistos: set[str]) -> Path:
+def _equipos_corregidos(estado: Estado, sha: str, equipos: list[str]) -> dict[str, list[str]]:
+    """{equipo: [seriales]} escritos a mano para este PDF en las columnas de equipos."""
+    fila = estado.correcciones.get(sha) or {}
+    salida = {}
+    for nombre in equipos:
+        texto = str(fila.get(nombre, "")).strip().removesuffix(".0")  # Excel guarda 240422511003 como número
+        if seriales := [s.upper() for s in re.split(r"[,;\s]+", texto) if s]:
+            salida[nombre] = seriales
+    return salida
+
+
+def escribir_correcciones(ruta: Path, existentes: dict[str, dict], nuevas: list[dict], vistos: set[str],
+                          equipos: Sequence[str] = ()) -> Path:
     """Une las filas nuevas con las del archivo (conservando lo escrito a mano) y lo guarda.
-    vistos: hashes analizados en esta ejecución; los que ya no tienen problemas quedan como 'sin problemas'."""
+    vistos: hashes analizados en esta ejecución; los que ya no tienen problemas quedan como 'sin problemas'.
+    equipos: nombres de los equipos de reglas.json, una columna editable por cada uno."""
+    editables = EDITABLES + tuple(equipos)
+    columnas = COLUMNAS_CORRECCION[:-2] + list(equipos) + COLUMNAS_CORRECCION[-2:]  # Ruta y Hash al final
     filas = {h: dict(f) for h, f in existentes.items()}
     for h in vistos & filas.keys():
         filas[h]["Problema"] = "sin problemas en la última ejecución"
     for nueva in nuevas:
         previa = filas.get(nueva["Hash"], {})
-        filas[nueva["Hash"]] = {**nueva, **{k: previa[k] for k in EDITABLES if previa.get(k) not in (None, "")}}
+        filas[nueva["Hash"]] = {**nueva, **{k: previa[k] for k in editables if previa.get(k) not in (None, "")}}
     from openpyxl import Workbook
 
     libro = Workbook()
-    _hoja(libro, "Correcciones", COLUMNAS_CORRECCION,
-          [[f.get(c, "") for c in COLUMNAS_CORRECCION] for f in filas.values()], primera=True)
-    libro.active.auto_filter.ref = libro.active.dimensions
+    _hoja(libro, "Correcciones", columnas, [[f.get(c, "") for c in columnas] for f in filas.values()], primera=True)
+    libro.worksheets[0].auto_filter.ref = libro.worksheets[0].dimensions
     ruta = Path(ruta)
     ruta.parent.mkdir(parents=True, exist_ok=True)
     try:
@@ -273,17 +289,16 @@ def _municipio(leido: str, reconocido: bool, de_carpeta: dict, municipios: Munic
     return leido, reconocido
 
 
-def _tipo_contenido(datos: bytes, ocr: bool = False) -> str:
-    """Tipo según el título del PDF ('ACTA DE VISITA'). Con ocr, lee la primera página de un escaneado."""
-    try:
-        texto = texto_pdf(datos, usar_ocr=False)
-        if ocr:
-            if len(texto.strip()) >= 40:  # tiene texto y ya se revisó sin OCR
-                return ""
+def _tipo_contenido(texto: str, datos: bytes = b"", ocr: bool = False) -> str:
+    """Tipo según el título del PDF ('ACTA DE VISITA') en su texto. Con ocr, lee la primera página de un escaneado."""
+    if ocr:
+        if len(texto.strip()) >= 40:  # tiene texto y ya se revisó sin OCR
+            return ""
+        try:
             texto = ocr_pdf(datos, 1)
-    except Exception as e:  # noqa: BLE001 - PDF dañado o sin Tesseract: no es acta reconocible
-        log.debug("sin título legible (ocr=%s): %s", ocr, _err(e))
-        return ""
+        except Exception as e:  # noqa: BLE001 - sin Tesseract: no es acta reconocible
+            log.debug("sin título legible por OCR: %s", _err(e))
+            return ""
     m = RX_TIPO_CONTENIDO.search(texto[:1500])
     return m.group(1).upper() if m else ""
 
@@ -318,10 +333,16 @@ def procesar_pdf(ruta: Path, base: Path, estado: Estado, municipios: Municipios)
         estado.guardar(rec)
         return rec
 
+    try:  # antes del tipo: un PDF dañado o sin descargar de la nube no es 'no es acta', se reintenta
+        nativo = texto_pdf(datos, usar_ocr=False)
+    except Exception as e:  # noqa: BLE001
+        rec.update(estado="PDF_NO_ABRE", motivo=f"no se pudo leer el PDF: {_err(e)}")
+        estado.guardar(rec)
+        return rec
     # Nombre sin 'ACTA <tipo>': título del contenido; si no, el nombre sin la palabra ACTA ('VISITA 155.pdf');
     # si es un escaneado ('scan001.pdf'), OCR solo de la primera página (el OCR es lo lento).
-    tipo = (corr.get("tipo") or tipo_desde_nombre(ruta.name) or _tipo_contenido(datos)
-            or tipo_desde_nombre(ruta.name, exigir_acta=False) or _tipo_contenido(datos, ocr=True))
+    tipo = (corr.get("tipo") or tipo_desde_nombre(ruta.name) or _tipo_contenido(nativo)
+            or tipo_desde_nombre(ruta.name, exigir_acta=False) or _tipo_contenido(nativo, datos, ocr=True))
     if not tipo:
         rec.update(estado="NO_ES_ACTA", motivo="el nombre y el título no indican acta de alcance/entrega/visita")
         estado.guardar(rec)
@@ -455,11 +476,13 @@ def reorganizar(estado: Estado, reglas: dict) -> dict:
             ids_por_pdf[r["sha"]].add(r["id_final"])
     municipios = Municipios(reglas.get("municipios", []), reglas.get("alias_municipios"))
     correcciones: dict[str, dict] = {}  # filas para CORRECCIONES.xlsx, por hash
+    nombres_equipos = [e["nombre"] for e in reglas.get("equipos", [])]
     for r in estado.registros.values():
         if r["estado"] == "NO_ES_ACTA":
             _por_corregir(correcciones, r, ["no parece un acta: si lo es, escribe el Tipo (ALCANCE, ENTREGA o VISITA)"])
     sedes, libros = 0, []  # libros: EQUIPOS_<ID>.xlsx de cada sede, ordenados por municipio y sede
-    for clave, grupo in sorted(grupos.items(), key=lambda kv: (
+    pendientes = []  # hoja 'Revisar' del reporte general: lo mismo que el INFORME de cada sede
+    for _, grupo in sorted(grupos.items(), key=lambda kv: (
             normalizar(_mas_comun([r["municipio"] for r in kv[1]])), _mas_comun([r["sede"] for r in kv[1]]), kv[0])):
         oficiales = [r["municipio"] for r in grupo if r["municipio_oficial"]]
         municipio = _mas_comun(oficiales) or _mas_comun([r["municipio"] for r in grupo])
@@ -517,7 +540,7 @@ def reorganizar(estado: Estado, reglas: dict) -> dict:
                 "carpeta": f"{mun_carpeta}\\{sede_carpeta}"}
 
         res = ResultadoSede(info=info)
-        textos = {}
+        textos, corregidos, por_archivo = {}, {}, {}
         for r in sorted(grupo, key=lambda r: (r["fecha"] or "9999", r["ruta"])):
             fecha = dt.date.fromisoformat(r["fecha"]) if r["fecha"] else None
             _mover(estado, r, carpeta, info, fecha)
@@ -525,6 +548,9 @@ def reorganizar(estado: Estado, reglas: dict) -> dict:
                 continue
             archivo = Path(r["ubicacion"]).name
             textos[archivo] = estado.texto(r["sha"])
+            por_archivo[archivo] = r
+            if manual := _equipos_corregidos(estado, r["sha"], nombres_equipos):
+                corregidos[archivo] = manual
             fila = {c: "" for c in COLUMNAS}
             # Sin carpetas de origen: las visitas y los alcances se leen como soportes (sus observaciones
             # describen cambios de serial); la entrega es la instalación original.
@@ -535,8 +561,11 @@ def reorganizar(estado: Estado, reglas: dict) -> dict:
                         HASH_SHA256=r["sha"], ESTADO="OK")
             res.filas.append(fila)
 
-        archivos = dict(_tablas_equipos(res, reglas, textos)) if reglas.get("equipos") else {}
-        revisar += [f"cambio de serial: {f[-1]}" for f in res.final if f[-1] != "OK"]
+        archivos = dict(_tablas_equipos(res, reglas, textos, corregidos)) if nombres_equipos else {}
+        for archivo, problemas in res.por_corregir.items():  # seriales que faltan: columnas de equipos
+            _por_corregir(correcciones, por_archivo[archivo], problemas)
+        revisar += res.avisos  # equipos sin serial legible, cambios de serial dudosos, actas ilegibles
+        pendientes += [[info["id"], info["carpeta"], x] for x in revisar]
         # INFORME_<ID>.txt de siempre (cambios entre actas) + los errores e inconsistencias de los PDF de la sede.
         nombre_informe = f"INFORME_{info['id']}.txt"
         informe = archivos.get(nombre_informe) or \
@@ -556,8 +585,9 @@ def reorganizar(estado: Estado, reglas: dict) -> dict:
 
     sin_clasificar = [[r["ruta"], r["estado"], r.get("motivo", "")] for r in estado.registros.values()
                       if r["estado"] in ("NO_ES_ACTA", "PDF_NO_ABRE", "DUPLICADO")]
-    reporte = escribir_reporte_general(estado.raiz, libros, sin_clasificar)
-    return {"sedes": sedes, "reporte": reporte, "correcciones": list(correcciones.values())}
+    reporte = escribir_reporte_general(estado.raiz, libros, sin_clasificar, pendientes)
+    return {"sedes": sedes, "reporte": reporte, "correcciones": list(correcciones.values()),
+            "equipos": nombres_equipos}
 
 
 def _por_corregir(correcciones: dict[str, dict], r: dict, problemas: list[str], sugerido: str = "") -> None:
@@ -574,13 +604,14 @@ def _por_corregir(correcciones: dict[str, dict], r: dict, problemas: list[str], 
                               "Municipio sugerido": sugerido, "Ruta": r["ruta"], "Hash": r["sha"]}
 
 
-def reporte_general_bytes(libros: list[bytes], sin_clasificar: list[list]) -> bytes:
+def reporte_general_bytes(libros: list[bytes], sin_clasificar: list[list], revisar: Sequence[list] = ()) -> bytes:
     """El consolidado de siempre (Final, Equipos, Cambios de serial, Observaciones: todas las sedes una debajo
-    de otra, en el orden recibido) y al final los PDF sin clasificar."""
+    de otra, en el orden recibido), los PDF sin clasificar y lo que hay que revisar de cada sede."""
     from openpyxl import Workbook, load_workbook
 
     libro = load_workbook(io.BytesIO(excel_consolidado(libros))) if libros else Workbook()
     _hoja(libro, "Sin clasificar", ["Archivo", "Estado", "Motivo"], sin_clasificar, primera=not libros)
+    _hoja(libro, "Revisar", ["ID", "Carpeta", "Nota"], list(revisar))
     for hoja in libro.worksheets:
         if hoja.max_row > 1:
             hoja.auto_filter.ref = hoja.dimensions  # filtros en cada columna
@@ -589,8 +620,9 @@ def reporte_general_bytes(libros: list[bytes], sin_clasificar: list[list]) -> by
     return buf.getvalue()
 
 
-def escribir_reporte_general(raiz: Path, libros: list[bytes], sin_clasificar: list[list]) -> Path:
-    datos = reporte_general_bytes(libros, sin_clasificar)
+def escribir_reporte_general(raiz: Path, libros: list[bytes], sin_clasificar: list[list],
+                             revisar: Sequence[list] = ()) -> Path:
+    datos = reporte_general_bytes(libros, sin_clasificar, revisar)
     destino = Path(raiz) / "REPORTE_GENERAL.xlsx"
     destino.parent.mkdir(parents=True, exist_ok=True)  # la carpeta pudo borrarse o moverse mientras se analizaba
     try:
