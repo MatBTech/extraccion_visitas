@@ -9,6 +9,11 @@ import os
 import re
 import unicodedata
 
+try:
+    import pymupdf as fitz  # PyMuPDF
+except ImportError:  # PyMuPDF anterior a 1.24.3 en equipos ya instalados
+    import fitz
+
 log = logging.getLogger("actas")
 
 MESES = {"ENERO": 1, "FEBRERO": 2, "MARZO": 3, "ABRIL": 4, "MAYO": 5, "JUNIO": 6, "JULIO": 7,
@@ -123,7 +128,6 @@ def ocr_pdf(datos: bytes, paginas: int | None = None) -> str:
     """Texto por OCR de todo el PDF o solo de sus primeras 'paginas', varias páginas a la vez."""
     from concurrent.futures import ThreadPoolExecutor
 
-    import pymupdf as fitz  # PyMuPDF
     from PIL import Image
 
     partes = []
@@ -150,7 +154,6 @@ def tesseract_listo() -> str:
 
 def texto_pdf(datos: bytes, usar_ocr: bool = True) -> str:
     """Texto del PDF; si casi no tiene (escaneado), el del OCR."""
-    import pymupdf as fitz  # PyMuPDF
 
     with fitz.open(stream=datos, filetype="pdf") as doc:
         texto = "\n".join(p.get_text() for p in doc)
@@ -172,7 +175,6 @@ def extraer_fecha_pdf(datos: bytes, usar_ocr: bool = True) -> dict | None:
 
     Lanza excepción si el PDF no se puede abrir.
     """
-    import pymupdf as fitz  # PyMuPDF
 
     with fitz.open(stream=datos, filetype="pdf") as doc:
         res = fecha_desde_texto("\n".join(p.get_text() for p in doc))
