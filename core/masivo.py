@@ -27,7 +27,7 @@ import shutil
 from pathlib import Path
 
 from .equipos import _hoja, excel_consolidado
-from .fechas import extraer_fecha_pdf, texto_pdf
+from .fechas import extraer_fecha_pdf, fecha_desde_texto, ocr_pdf, texto_pdf
 from .proceso import COLUMNAS, ResultadoSede, _err, _nombre_salida, _tablas_equipos
 from .texto import fecha_desde_cadena, fecha_desde_nombre, normalizar, parsear_sede
 
@@ -41,13 +41,15 @@ RX_ID_TIPO = re.compile(r"\b(?:ALCANCE|ENTREGA|VISITA)\s+(\d{1,6})\b(?!\s+\d)") 
 RX_DANE = re.compile(r"DANE\s*:?\s*(\d{12})(?!\d)", re.IGNORECASE)
 RX_MUNICIPIO = re.compile(r"MUNICIPIO\s*:?\s*(.{0,80})", re.IGNORECASE | re.DOTALL)
 RX_FIN_MUNICIPIO = re.compile(r"\bSE\s+REALIZ|\bNOMBRE\b|\bFECHA\b|\bSUBREGI|\(|\n", re.IGNORECASE)
+# (?!NOMBRE COMPLETO): con la sede escrita a mano el OCR no la lee y saldría el rótulo siguiente como sede.
 RX_SEDE = [re.compile(p, re.IGNORECASE | re.DOTALL) for p in (
-    r"NOMBRE\s+INSTITUCI[OÓ]N\s+O\s+SEDE\s+EDUCATIVA\s*:?\s*(.{1,80}?)\s*(?:NOMBRE\s+COMPLETO|\n)",
-    r"NOMBRE\s+SEDE\s+EDUCATIVA\s*:?\s*(.{1,80}?)\s*(?:NOMBRE\s+COMPLETO|\n)",
+    r"NOMBRE\s+INSTITUCI[OÓ]N\s+O\s+SEDE\s+EDUCATIVA\s*:?\s*(?!NOMBRE\s+COMPLETO)(.{1,80}?)\s*(?:NOMBRE\s+COMPLETO|\n)",
+    r"NOMBRE\s+SEDE\s+EDUCATIVA\s*:?\s*(?!NOMBRE\s+COMPLETO)(.{1,80}?)\s*(?:NOMBRE\s+COMPLETO|\n)",
     r"NOMBRE\s+DEL\s+ESTABLECIMIENTO\s*:?\s*(.{1,80}?)\s*(?:ACTIVIDAD|\n)",
     r"NOMBRE\s+DE\s+LA\s+INSTITUCI[OÓ]N\s*:\s*(.{1,80}?)\s*(?:MUNICIPIO|\n)",
 )]
-RX_TIPO_CONTENIDO = re.compile(r"ACTA\s*(?:DE\s+|_)?(ALCANCE|ENTREGA|VISITA)", re.IGNORECASE)
+# Sin el encabezado de página 'Acta de Alcance - Contrato ...', que la plantilla repite en las actas de visita.
+RX_TIPO_CONTENIDO = re.compile(r"ACTA\s*(?:DE\s+|_)?(ALCANCE|ENTREGA|VISITA)(?!\s*[-–]\s*CONTRATO)", re.IGNORECASE)
 
 
 # --- Lectura de datos del PDF ---
@@ -82,6 +84,11 @@ class Municipios:
                 if p > puntaje or (p == puntaje and mejor and len(c) > len(mejor)):
                     mejor, puntaje = c, p
         return self.por_clave[mejor] if mejor and puntaje >= 0.85 else None
+
+    def sugerir(self, valor: str) -> str:
+        """El municipio oficial más parecido (menos estricto que reconocer), para proponerlo al corregir."""
+        c = difflib.get_close_matches(clave_municipio(valor), self.por_clave, n=1, cutoff=0.6)
+        return self.por_clave[c[0]] if c else ""
 
     def desde_texto(self, texto: str) -> tuple[str, bool]:
         """(municipio, reconocido). Sin reconocer devuelve lo leído, normalizado, para revisarlo."""
@@ -127,6 +134,7 @@ class Estado:
         (self.dir / "textos").mkdir(exist_ok=True)
         self.archivo = self.dir / "estado.jsonl"
         self.registros: dict[str, dict] = {}
+        self.correcciones: dict[str, dict] = {}  # filas de CORRECCIONES.xlsx por hash del PDF
         if self.archivo.exists():
             for linea in self.archivo.read_text(encoding="utf-8").splitlines():
                 try:
@@ -151,6 +159,92 @@ class Estado:
 
     def texto(self, sha: str) -> str:
         return (self.dir / "textos" / f"{sha}.txt").read_text(encoding="utf-8")
+
+
+# --- Correcciones a mano (CORRECCIONES.xlsx) ---
+# Una fila por PDF con problemas. Las columnas editables empiezan vacías: lo que se escriba en ellas
+# reemplaza, en la siguiente ejecución, lo leído del PDF. La fila se reconoce por el hash del contenido.
+
+COLUMNAS_CORRECCION = ["Archivo", "Problema", "Leído del PDF", "ID", "Fecha", "Municipio", "Municipio sugerido",
+                       "Sede", "Tipo", "Ruta", "Hash"]
+EDITABLES = ("ID", "Fecha", "Municipio", "Sede", "Tipo")
+
+
+def cargar_correcciones(ruta: Path) -> dict[str, dict]:
+    """Filas de CORRECCIONES.xlsx por hash ({} si no existe). Lanza excepción si no se puede leer."""
+    if not Path(ruta).exists():
+        return {}
+    from openpyxl import load_workbook
+
+    libro = load_workbook(ruta, read_only=True)
+    try:
+        filas = libro.active.iter_rows(values_only=True)
+        cabecera = [str(c or "") for c in next(filas, ())]
+        salida = {}
+        for valores in filas:
+            fila = {k: "" if v is None else v for k, v in zip(cabecera, valores)}
+            if fila.get("Hash"):
+                salida[str(fila["Hash"])] = fila
+        return salida
+    finally:
+        libro.close()
+
+
+def _correccion(estado: Estado, sha: str, archivo: str) -> dict:
+    """Valores escritos a mano para este PDF, ya validados: id, fecha, municipio, sede, tipo."""
+    fila = estado.correcciones.get(sha) or {}
+    salida = {}
+    if v := str(fila.get("ID", "")).strip().removesuffix(".0"):  # Excel puede guardar 155 como 155.0
+        if v.isdigit():
+            salida["id"] = str(int(v))
+        else:
+            log.warning("CORRECCIONES: ID no válido para %s: %r (se ignora)", archivo, v)
+    if v := fila.get("Fecha"):
+        if isinstance(v, dt.datetime):  # Excel convierte lo que parece fecha
+            salida["fecha"] = v.date()
+        elif isinstance(v, dt.date):
+            salida["fecha"] = v
+        elif f := fecha_desde_texto(str(v)):
+            salida["fecha"] = f["fecha"]
+        else:
+            log.warning("CORRECCIONES: fecha no válida para %s: %r (use DD-MM-YYYY)", archivo, v)
+    if v := str(fila.get("Tipo", "")).strip().upper():
+        if v in TIPOS:
+            salida["tipo"] = v
+        else:
+            log.warning("CORRECCIONES: tipo no válido para %s: %r (ALCANCE, ENTREGA o VISITA)", archivo, v)
+    for campo in ("Municipio", "Sede"):
+        if v := " ".join(normalizar(str(fila.get(campo, ""))).split()):
+            salida[campo.lower()] = v
+    if salida:
+        log.info("%s: se aplica la corrección a mano %s", archivo, salida)
+    return salida
+
+
+def escribir_correcciones(ruta: Path, existentes: dict[str, dict], nuevas: list[dict], vistos: set[str]) -> Path:
+    """Une las filas nuevas con las del archivo (conservando lo escrito a mano) y lo guarda.
+    vistos: hashes analizados en esta ejecución; los que ya no tienen problemas quedan como 'sin problemas'."""
+    filas = {h: dict(f) for h, f in existentes.items()}
+    for h in vistos & filas.keys():
+        filas[h]["Problema"] = "sin problemas en la última ejecución"
+    for nueva in nuevas:
+        previa = filas.get(nueva["Hash"], {})
+        filas[nueva["Hash"]] = {**nueva, **{k: previa[k] for k in EDITABLES if previa.get(k) not in (None, "")}}
+    from openpyxl import Workbook
+
+    libro = Workbook()
+    _hoja(libro, "Correcciones", COLUMNAS_CORRECCION,
+          [[f.get(c, "") for c in COLUMNAS_CORRECCION] for f in filas.values()], primera=True)
+    libro.active.auto_filter.ref = libro.active.dimensions
+    ruta = Path(ruta)
+    ruta.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        libro.save(ruta)
+    except PermissionError:  # abierto en Excel: se guarda una copia para no perder las filas nuevas
+        ruta = ruta.with_name(f"{ruta.stem}_{dt.datetime.now():%d-%m-%Y_%H-%M-%S}.xlsx")
+        libro.save(ruta)
+        log.warning("CORRECCIONES.xlsx está abierto; las filas nuevas quedaron en %s (cópielas al original)", ruta.name)
+    return ruta
 
 
 def clave_pdf(ruta: Path) -> str:
@@ -179,6 +273,21 @@ def _municipio(leido: str, reconocido: bool, de_carpeta: dict, municipios: Munic
     return leido, reconocido
 
 
+def _tipo_contenido(datos: bytes, ocr: bool = False) -> str:
+    """Tipo según el título del PDF ('ACTA DE VISITA'). Con ocr, lee la primera página de un escaneado."""
+    try:
+        texto = texto_pdf(datos, usar_ocr=False)
+        if ocr:
+            if len(texto.strip()) >= 40:  # tiene texto y ya se revisó sin OCR
+                return ""
+            texto = ocr_pdf(datos, 1)
+    except Exception as e:  # noqa: BLE001 - PDF dañado o sin Tesseract: no es acta reconocible
+        log.debug("sin título legible (ocr=%s): %s", ocr, _err(e))
+        return ""
+    m = RX_TIPO_CONTENIDO.search(texto[:1500])
+    return m.group(1).upper() if m else ""
+
+
 def procesar_pdf(ruta: Path, base: Path, estado: Estado, municipios: Municipios) -> dict:
     """Extrae los datos de un PDF y los anota en el estado. Un error de lectura no se anota: se reintenta."""
     rec: dict[str, object] = {"clave": clave_pdf(ruta), "ruta": str(ruta), "archivo": ruta.name}
@@ -190,7 +299,8 @@ def procesar_pdf(ruta: Path, base: Path, estado: Estado, municipios: Municipios)
     carpetas = ruta.resolve().relative_to(Path(base).resolve().parent).parts[:-1]
     de_carpeta = next((i for p in reversed(carpetas) if (i := parsear_sede(p))), None) or {}
     id_nombre = id_desde_nombre(ruta.name)
-    sede_id = de_carpeta.get("id") or id_nombre
+    corr = _correccion(estado, sha, ruta.name)  # lo escrito a mano en CORRECCIONES.xlsx manda
+    sede_id = corr.get("id") or de_carpeta.get("id") or id_nombre
     fecha_carpeta = fecha_desde_cadena(carpetas)
     # El mismo PDF bajo otra fecha de carpeta (p. ej. el alcance copiado a SOPORTE TECNICO/06_02_2026) es
     # otra acta de la sede; con la misma fecha (o sin ella) es una copia, salvo que sea de otra sede.
@@ -208,23 +318,21 @@ def procesar_pdf(ruta: Path, base: Path, estado: Estado, municipios: Municipios)
         estado.guardar(rec)
         return rec
 
-    tipo = tipo_desde_nombre(ruta.name)
-    if not tipo:  # nombre sin 'ACTA <tipo>': se mira el título del contenido (sin OCR, para no tardar)
-        try:
-            m = RX_TIPO_CONTENIDO.search(texto_pdf(datos, usar_ocr=False)[:1500])
-        except Exception:  # noqa: BLE001
-            m = None
-        # Escaneado sin texto cuyo nombre trae el tipo sin la palabra ACTA ('VISITA 155.pdf').
-        tipo = m.group(1).upper() if m else tipo_desde_nombre(ruta.name, exigir_acta=False)
-        if not tipo:
-            rec.update(estado="NO_ES_ACTA", motivo="el nombre y el título no indican acta de alcance/entrega/visita")
-            estado.guardar(rec)
-            return rec
+    # Nombre sin 'ACTA <tipo>': título del contenido; si no, el nombre sin la palabra ACTA ('VISITA 155.pdf');
+    # si es un escaneado ('scan001.pdf'), OCR solo de la primera página (el OCR es lo lento).
+    tipo = (corr.get("tipo") or tipo_desde_nombre(ruta.name) or _tipo_contenido(datos)
+            or tipo_desde_nombre(ruta.name, exigir_acta=False) or _tipo_contenido(datos, ocr=True))
+    if not tipo:
+        rec.update(estado="NO_ES_ACTA", motivo="el nombre y el título no indican acta de alcance/entrega/visita")
+        estado.guardar(rec)
+        return rec
 
     try:
         texto = texto_pdf(datos)
         fecha = None
-        if f := fecha_carpeta or fecha_desde_nombre(ruta.name):
+        if f := corr.get("fecha"):
+            fecha, fuente_f = f, "CORRECCION"
+        elif f := fecha_carpeta or fecha_desde_nombre(ruta.name):
             fecha, fuente_f = f, "CARPETA/NOMBRE"
         elif pdf := extraer_fecha_pdf(datos):
             fecha, fuente_f = pdf["fecha"], pdf["fuente"]
@@ -235,15 +343,19 @@ def procesar_pdf(ruta: Path, base: Path, estado: Estado, municipios: Municipios)
         estado.guardar(rec)
         return rec
 
-    municipio, reconocido = _municipio(*municipios.desde_texto(texto), de_carpeta, municipios)
+    if m := corr.get("municipio"):
+        oficial = municipios.reconocer(m)
+        municipio, reconocido = (oficial, True) if oficial else (m, False)
+    else:
+        municipio, reconocido = _municipio(*municipios.desde_texto(texto), de_carpeta, municipios)
     dane = m.group(1) if (m := RX_DANE.search(texto)) else ""
     (estado.dir / "textos" / f"{sha}.txt").write_text(texto, encoding="utf-8")
     (estado.dir / "pdfs" / f"{sha}.pdf").write_bytes(datos)  # se mueve a su sede en reorganizar()
-    if id_nombre and id_nombre != sede_id:
+    if id_nombre and id_nombre != sede_id and not corr.get("id"):
         rec["aviso"] = f"el nombre indica la sede {id_nombre} y la carpeta la {sede_id}: se usó la carpeta"
     rec.update(estado="ACTA", tipo=tipo, id=sede_id, dane=dane,
                municipio=municipio, municipio_oficial=reconocido,
-               sede=sede_desde_texto(texto) or de_carpeta.get("nombre", ""),
+               sede=corr.get("sede") or sede_desde_texto(texto) or de_carpeta.get("nombre", ""),
                fecha=fecha.isoformat() if fecha else "", fuente_fecha=fuente_f, ubicacion="")
     estado.guardar(rec)  # al final: si se corta antes, el PDF se procesa de nuevo
     log.info("%s -> %s ID=%s municipio=%s%s sede=%s fecha=%s", ruta.name, tipo, rec["id"] or "?",
@@ -341,6 +453,11 @@ def reorganizar(estado: Estado, reglas: dict) -> dict:
     for r in actas:
         if r["id_final"]:
             ids_por_pdf[r["sha"]].add(r["id_final"])
+    municipios = Municipios(reglas.get("municipios", []), reglas.get("alias_municipios"))
+    correcciones: dict[str, dict] = {}  # filas para CORRECCIONES.xlsx, por hash
+    for r in estado.registros.values():
+        if r["estado"] == "NO_ES_ACTA":
+            _por_corregir(correcciones, r, ["no parece un acta: si lo es, escribe el Tipo (ALCANCE, ENTREGA o VISITA)"])
     sedes, libros = 0, []  # libros: EQUIPOS_<ID>.xlsx de cada sede, ordenados por municipio y sede
     for clave, grupo in sorted(grupos.items(), key=lambda kv: (
             normalizar(_mas_comun([r["municipio"] for r in kv[1]])), _mas_comun([r["sede"] for r in kv[1]]), kv[0])):
@@ -365,6 +482,30 @@ def reorganizar(estado: Estado, reglas: dict) -> dict:
         revisar += [f"{r['archivo']}: {r['aviso']}" for r in grupo if r.get("aviso")]
         revisar += [f"{r['archivo']}: el mismo PDF también está en la sede {', '.join(sorted(otras, key=int))}"
                     for r in grupo if sede_id and (otras := ids_por_pdf[r["sha"]] - {sede_id})]
+        for r in grupo:  # los mismos problemas, por PDF y con qué escribir en CORRECCIONES.xlsx
+            p = []
+            if not sede_id:
+                p.append("sin ID: escribe el ID" + (f" (puede ser de las sedes {', '.join(r['candidatas'])})"
+                                                     if r["candidatas"] else ""))
+            if not municipio:
+                p.append("municipio no encontrado: escribe el Municipio")
+            elif not oficiales:
+                p.append(f"municipio '{municipio}' no está en la lista oficial: revisa el Municipio sugerido")
+            elif r["municipio"] and r["municipio"] != municipio:
+                p.append(f"municipio distinto al de las otras actas de la sede ({municipio}): corrige el Municipio")
+            if len(nombres) > 1 and r["sede"]:  # todas: en un empate el elegido puede ser el mal leído por OCR
+                p.append(f"las actas de la sede traen nombres distintos ({' / '.join(sorted(nombres))}): "
+                         "escribe la Sede correcta")
+            if not r["fecha"]:
+                p.append("sin fecha: escribe la Fecha (DD-MM-YYYY)")
+            if r.get("aviso"):
+                p.append(f"{r['aviso']}; si no es la correcta, escribe el ID")
+            if sede_id and (otras := ids_por_pdf[r["sha"]] - {sede_id}):
+                p.append(f"el mismo PDF también está en la sede {', '.join(sorted(otras, key=int))}: "
+                         "escribe el ID de la sede correcta")
+            if p:
+                _por_corregir(correcciones, r, p, municipios.sugerir(r["municipio"] or municipio)
+                              if not r["municipio_oficial"] else "")
 
         mun_carpeta = _seguro(normalizar(municipio).replace(" ", "_")) if municipio else "SIN_MUNICIPIO"
         sede_carpeta = _seguro(f"{sede_id or 'SIN_ID'}_{nombre or 'SIN_NOMBRE'}")
@@ -416,7 +557,21 @@ def reorganizar(estado: Estado, reglas: dict) -> dict:
     sin_clasificar = [[r["ruta"], r["estado"], r.get("motivo", "")] for r in estado.registros.values()
                       if r["estado"] in ("NO_ES_ACTA", "PDF_NO_ABRE", "DUPLICADO")]
     reporte = escribir_reporte_general(estado.raiz, libros, sin_clasificar)
-    return {"sedes": sedes, "reporte": reporte}
+    return {"sedes": sedes, "reporte": reporte, "correcciones": list(correcciones.values())}
+
+
+def _por_corregir(correcciones: dict[str, dict], r: dict, problemas: list[str], sugerido: str = "") -> None:
+    """Anota un PDF con problemas; si el mismo PDF está en varias rutas, junta sus problemas en una fila."""
+    leido = " | ".join(x for x in (
+        f"ID {r['id']}" if r.get("id") else "",
+        dt.date.fromisoformat(r["fecha"]).strftime("%d-%m-%Y") if r.get("fecha") else "",
+        r.get("municipio", ""), r.get("sede", ""), r.get("tipo", "")) if x)
+    if fila := correcciones.get(r["sha"]):
+        fila["Problema"] = "; ".join(dict.fromkeys(fila["Problema"].split("; ") + problemas))
+        fila["Ruta"] += f"\n{r['ruta']}"
+        return
+    correcciones[r["sha"]] = {"Archivo": r["archivo"], "Problema": "; ".join(problemas), "Leído del PDF": leido,
+                              "Municipio sugerido": sugerido, "Ruta": r["ruta"], "Hash": r["sha"]}
 
 
 def reporte_general_bytes(libros: list[bytes], sin_clasificar: list[list]) -> bytes:

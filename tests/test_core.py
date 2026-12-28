@@ -173,7 +173,7 @@ class TestSedesYFechas(unittest.TestCase):
         self.assertEqual(fecha_desde_texto("Medellín, marzo 15 de 2024")["fecha"], dt.date(2024, 3, 15))
 
     def test_pdf_sin_fecha_en_texto_usa_metadatos(self):
-        import fitz
+        import pymupdf as fitz  # PyMuPDF
 
         doc = fitz.open()
         doc.new_page().insert_text((72, 72), "Acta de visita sin fecha escrita en el cuerpo del documento.")
@@ -186,6 +186,23 @@ class TestSedesYFechas(unittest.TestCase):
 
     def test_nombre_real_de_acta_de_entrega(self):
         self.assertEqual(es_acta("ACTA_DE__ENTREGA_ID155.pdf", "155", ["ALCANCE", "ENTREGA"]), "ENTREGA")
+
+
+class TestOcr(unittest.TestCase):
+    def test_paginas_en_paralelo_conservan_el_orden(self):
+        from unittest import mock
+
+        import pymupdf as fitz  # PyMuPDF
+
+        from core import fechas
+        doc = fitz.open()
+        for i in range(7):
+            doc.new_page(width=100 + i, height=100)  # el ancho identifica la página
+        datos = doc.tobytes()
+        ancho = lambda imagen: str(round(imagen.width * 72 / 300) - 100)  # noqa: E731 - página según su ancho
+        with mock.patch.object(fechas, "HILOS_OCR", 3), mock.patch.object(fechas, "_ocr_pagina", ancho):
+            self.assertEqual(fechas.ocr_pdf(datos), "0\n1\n2\n3\n4\n5\n6")  # 3 grupos: 3 + 3 + 1
+            self.assertEqual(fechas.ocr_pdf(datos, 1), "0")
 
 
 class TestProcesoLocal(unittest.TestCase):

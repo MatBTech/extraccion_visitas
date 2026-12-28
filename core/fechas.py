@@ -93,34 +93,64 @@ TESSERACT_WINDOWS = [r"C:\Program Files\Tesseract-OCR\tesseract.exe",
                      os.path.expandvars(r"%LOCALAPPDATA%\Programs\Tesseract-OCR\tesseract.exe")]
 
 
-@functools.lru_cache(maxsize=16)  # la fecha y los equipos leen el mismo PDF: OCR una sola vez
-def ocr_pdf(datos: bytes) -> str:
-    import fitz  # PyMuPDF
+# Páginas que se leen a la vez: cada una es un proceso de Tesseract, y cada imagen a 300 dpi ocupa ~25 MB.
+HILOS_OCR = min(8, os.cpu_count() or 1)
+
+
+def _configurar_tesseract():
     import pytesseract
+
+    if ruta := next((r for r in TESSERACT_WINDOWS if os.path.exists(r)), None):
+        pytesseract.pytesseract.tesseract_cmd = ruta
+    return pytesseract
+
+
+def _ocr_pagina(imagen) -> str:
+    pytesseract = _configurar_tesseract()
+    # Hay páginas escaneadas de cabeza o de lado: se enderezan con el detector de orientación (osd).
+    # Con la imagen completa: reducida es más rápido pero puso de cabeza una página derecha.
+    try:
+        giro = pytesseract.image_to_osd(imagen, output_type=pytesseract.Output.DICT)["rotate"]
+    except pytesseract.TesseractError:  # página casi vacía: no se puede detectar
+        giro = 0
+    if giro:
+        imagen = imagen.rotate(-giro, expand=True)
+    return pytesseract.image_to_string(imagen, lang="spa")
+
+
+@functools.lru_cache(maxsize=16)  # la fecha y los equipos leen el mismo PDF: OCR una sola vez
+def ocr_pdf(datos: bytes, paginas: int | None = None) -> str:
+    """Texto por OCR de todo el PDF o solo de sus primeras 'paginas', varias páginas a la vez."""
+    from concurrent.futures import ThreadPoolExecutor
+
+    import pymupdf as fitz  # PyMuPDF
     from PIL import Image
 
-    ruta = next((r for r in TESSERACT_WINDOWS if os.path.exists(r)), None)
-    if ruta:
-        pytesseract.pytesseract.tesseract_cmd = ruta
     partes = []
-    with fitz.open(stream=datos, filetype="pdf") as doc:
-        for pagina in doc:
-            pix = pagina.get_pixmap(dpi=300)
-            imagen = Image.frombytes("RGB", (pix.width, pix.height), pix.samples)
-            # Hay páginas escaneadas de cabeza o de lado: se enderezan con el detector de orientación (osd).
-            try:
-                giro = pytesseract.image_to_osd(imagen, output_type=pytesseract.Output.DICT)["rotate"]
-            except pytesseract.TesseractError:  # página casi vacía: no se puede detectar
-                giro = 0
-            if giro:
-                imagen = imagen.rotate(-giro, expand=True)
-            partes.append(pytesseract.image_to_string(imagen, lang="spa"))
+    with fitz.open(stream=datos, filetype="pdf") as doc, ThreadPoolExecutor(HILOS_OCR) as hilos:
+        total = len(doc) if paginas is None else min(paginas, len(doc))
+        for inicio in range(0, total, HILOS_OCR):  # por grupos: no tener todas las imágenes en memoria
+            imagenes = []
+            for i in range(inicio, min(inicio + HILOS_OCR, total)):
+                pix = doc[i].get_pixmap(dpi=300)  # PyMuPDF no admite hilos: se renderiza aquí
+                imagenes.append(Image.frombytes("RGB", (pix.width, pix.height), pix.samples))
+            partes += hilos.map(_ocr_pagina, imagenes)  # Tesseract corre en procesos aparte: sí van en paralelo
     return "\n".join(partes)
+
+
+def tesseract_listo() -> str:
+    """'' si el OCR está listo; si no, qué falta (para avisar antes de procesar)."""
+    try:
+        pytesseract = _configurar_tesseract()
+        idiomas = pytesseract.get_languages()
+    except Exception as e:  # noqa: BLE001 - no instalado o no se encuentra
+        return f"no se encontró Tesseract ({type(e).__name__})"
+    return "" if "spa" in idiomas else "Tesseract no tiene el idioma español (spa)"
 
 
 def texto_pdf(datos: bytes, usar_ocr: bool = True) -> str:
     """Texto del PDF; si casi no tiene (escaneado), el del OCR."""
-    import fitz  # PyMuPDF
+    import pymupdf as fitz  # PyMuPDF
 
     with fitz.open(stream=datos, filetype="pdf") as doc:
         texto = "\n".join(p.get_text() for p in doc)
@@ -142,7 +172,7 @@ def extraer_fecha_pdf(datos: bytes, usar_ocr: bool = True) -> dict | None:
 
     Lanza excepción si el PDF no se puede abrir.
     """
-    import fitz  # PyMuPDF
+    import pymupdf as fitz  # PyMuPDF
 
     with fitz.open(stream=datos, filetype="pdf") as doc:
         res = fecha_desde_texto("\n".join(p.get_text() for p in doc))

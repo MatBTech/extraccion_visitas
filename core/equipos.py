@@ -186,7 +186,6 @@ def seguir_cambios(actas: list[dict], cambios: list[dict]) -> None:
         for e in a["equipos"]:
             k = _llave_serial(e["Serial"])
             conocidos[k] = min(conocidos.get(k, dt.date.max), a["fecha"] or dt.date.min)
-    reemplazo = {}
     for c in cambios:
         ret, ins = c["Serial retirado"], c["Serial instalado"]
         notas = []

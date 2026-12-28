@@ -3,12 +3,13 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 RAIZ = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(RAIZ))
 
-from core.masivo import (Estado, Municipios, buscar_pdfs, escribir_reporte_general, id_desde_nombre,  # noqa: E402
-                         procesar_pdf, reorganizar, sede_desde_texto)
+from core.masivo import (RX_TIPO_CONTENIDO, Estado, Municipios, buscar_pdfs, cargar_correcciones, escribir_correcciones,  # noqa: E402
+                         escribir_reporte_general, id_desde_nombre, procesar_pdf, reorganizar, sede_desde_texto)
 from core.proceso import cargar_reglas  # noqa: E402
 
 REGLAS = cargar_reglas(RAIZ / "reglas.json")
@@ -53,7 +54,7 @@ ENTREGA_20 = ALCANCE_20.replace("ACTA DE ALCANCE", "ACTA DE ENTREGA").replace("1
 
 
 def _pdf(ruta: Path, texto: str) -> None:
-    import fitz
+    import pymupdf as fitz  # PyMuPDF
 
     doc = fitz.open()
     doc.new_page().insert_textbox(fitz.Rect(40, 40, 560, 800), texto, fontsize=9)
@@ -83,6 +84,12 @@ class TestLectura(unittest.TestCase):
     def test_sede_desde_el_texto(self):
         self.assertEqual(sede_desde_texto(ALCANCE_155), "QUEBRADONA")
         self.assertEqual(sede_desde_texto(VISITA_155), "QUEBRADONA")
+        # Sede escrita a mano que el OCR no leyó: no se toma el rótulo siguiente como sede.
+        self.assertEqual(sede_desde_texto("NOMBRE INSTITUCIÓN O SEDE EDUCATIVA\nNOMBRE COMPLETO\n\nREPRESENTANTE"), "")
+
+    def test_tipo_del_titulo_y_no_del_encabezado_de_pagina(self):
+        texto = "Acta de Alcance - Contrato 24IA151F1473 – 2024-2026 Página 1 \n \nACTA DE VISITA: \nSERVICIO"
+        self.assertEqual(RX_TIPO_CONTENIDO.search(texto).group(1).upper(), "VISITA")
 
 
 class TestReporte(unittest.TestCase):
@@ -151,7 +158,7 @@ class TestMasivo(unittest.TestCase):
         self.assertEqual(sin, {"certificado RETIE.pdf": "NO_ES_ACTA", "ACTA_ALCANCE_ID#155 (1).pdf": "DUPLICADO"})
 
     def test_toma_todas_las_actas_de_las_carpetas(self):
-        import fitz
+        import pymupdf as fitz  # PyMuPDF
 
         # Mismo alcance copiado a una carpeta de soporte con fecha: es otra acta (con esa fecha), no un duplicado.
         soporte = self.entrada / "0155-SEDE155-SAN_RAFAEL-QUEBRADONA" / "SOPORTE TECNICO" / "06_03_2026"
@@ -340,6 +347,86 @@ class TestSedesMezcladas(unittest.TestCase):
             por_id.setdefault(fila[0], set()).add(fila[1])
         self.assertEqual(set(por_id), {str(i) for i in range(1, 13)})  # ninguna sede falta ni sobra
         self.assertTrue(all(len(c) == 1 for c in por_id.values()), por_id)
+
+
+class TestCorrecciones(unittest.TestCase):
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.tmp = Path(self._tmp.name)
+        self.entrada = self.tmp / "entrada"
+        self.entrada.mkdir()
+        self.ruta = self.tmp / "CORRECCIONES.xlsx"
+
+    def tearDown(self):
+        self._tmp.cleanup()
+
+    def _correr(self, nombre: str, ocr=lambda datos, paginas=None: ""):  # OCR simulado: el real tarda
+        estado = Estado(self.tmp / nombre)  # cada ejecución en una carpeta nueva, como en la aplicación
+        estado.correcciones = cargar_correcciones(self.ruta)
+        with mock.patch("core.masivo.ocr_pdf", ocr), mock.patch("core.fechas.ocr_pdf", ocr):
+            for pdf in buscar_pdfs(self.entrada, estado)[1]:
+                procesar_pdf(pdf, self.entrada, estado, MUNICIPIOS)
+            res = reorganizar(estado, REGLAS)
+        escribir_correcciones(self.ruta, estado.correcciones, res["correcciones"],
+                              {r["sha"] for r in estado.registros.values()})
+        return estado, {r["archivo"]: r for r in estado.registros.values()}
+
+    def test_lo_escrito_a_mano_se_aplica_en_la_siguiente_ejecucion_y_se_conserva(self):
+        _pdf(self.entrada / "ACTA_VISITA.pdf", "FORMATO ACTA DE VISITA\nMUNICIPIO\nPUEBLO NUEVO\n"
+             "NOMBRE DEL ESTABLECIMIENTO LA LOMA\nOBSERVACIONES: sin novedad\n")
+        _pdf(self.entrada / "nota.pdf", "Documento escaneado con un nombre que no dice que es un acta")
+        self._correr("EXTRACCION_1")
+
+        filas = cargar_correcciones(self.ruta)
+        problemas = {f["Archivo"]: f["Problema"] for f in filas.values()}
+        self.assertIn("sin ID", problemas["ACTA_VISITA.pdf"])
+        self.assertIn("sin fecha", problemas["ACTA_VISITA.pdf"])
+        self.assertIn("no está en la lista oficial", problemas["ACTA_VISITA.pdf"])
+        self.assertIn("escribe el Tipo", problemas["nota.pdf"])
+
+        from openpyxl import load_workbook
+        libro = load_workbook(self.ruta)
+        hoja = libro.active
+        col = {c.value: c.column for c in hoja[1]}
+        for fila in range(2, hoja.max_row + 1):
+            if hoja.cell(fila, col["Archivo"]).value == "ACTA_VISITA.pdf":
+                hoja.cell(fila, col["ID"], 155)
+                hoja.cell(fila, col["Fecha"], "03-04-2026")
+                hoja.cell(fila, col["Municipio"], "san rafael")
+            else:
+                hoja.cell(fila, col["Tipo"], "visita")
+        libro.save(self.ruta)
+
+        estado, recs = self._correr("EXTRACCION_2")
+        visita = recs["ACTA_VISITA.pdf"]
+        self.assertEqual((visita["id"], visita["fecha"], visita["municipio"], visita["municipio_oficial"]),
+                         ("155", "2026-04-03", "San Rafael", True))
+        self.assertTrue((estado.raiz / "SAN_RAFAEL" / "155_LA_LOMA").is_dir())
+        self.assertEqual(recs["nota.pdf"]["estado"], "ACTA")
+
+        filas = {f["Archivo"]: f for f in cargar_correcciones(self.ruta).values()}  # lo escrito no se pierde
+        self.assertEqual(filas["ACTA_VISITA.pdf"]["Problema"], "sin problemas en la última ejecución")
+        self.assertEqual((filas["ACTA_VISITA.pdf"]["ID"], filas["nota.pdf"]["Tipo"]), (155, "visita"))
+
+    def test_escaneado_sin_tipo_en_el_nombre_se_lee_con_ocr_de_la_primera_pagina(self):
+        import pymupdf as fitz  # PyMuPDF
+
+        doc = fitz.open()
+        doc.new_page()  # sin texto: como un escaneado
+        doc.save(self.entrada / "scan001.pdf")
+        llamadas = []
+
+        def ocr_falso(datos, paginas=None):
+            llamadas.append(paginas)
+            return VISITA_155
+
+        _, recs = self._correr("EXTRACCION_1", ocr_falso)
+        self.assertEqual((recs["scan001.pdf"]["estado"], recs["scan001.pdf"]["tipo"]), ("ACTA", "VISITA"))
+        self.assertEqual(llamadas[0], 1)  # para saber el tipo, solo la primera página
+
+    def test_municipio_sugerido(self):
+        self.assertEqual(MUNICIPIOS.sugerir("GUATAPEE"), "Guatapé")
+        self.assertEqual(MUNICIPIOS.sugerir(""), "")
 
 
 if __name__ == "__main__":

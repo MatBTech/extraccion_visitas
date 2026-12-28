@@ -27,6 +27,7 @@ log = logging.getLogger("actas")
 # shortcut: temporal para pruebas masivas desde la nube; los resultados (archivos gubernamentales) van a
 # Descargas/reportes de este equipo y no a la carpeta original. Volver a escribir en la sede al terminar.
 REPORTES = Path.home() / "Downloads" / "reportes"
+CORRECCIONES = REPORTES / "CORRECCIONES.xlsx"  # fuera de EXTRACCION_*: se conserva entre ejecuciones
 
 
 def configurar_logging() -> Path:
@@ -144,13 +145,29 @@ def procesar_carpeta(carpeta: Path, estado, municipios) -> bool:
     return True
 
 
+def guardar_correcciones(nuevas: list[dict], vistos: set[str]) -> None:
+    """Actualiza CORRECCIONES.xlsx sin perder lo escrito a mano, aunque se haya editado durante el análisis."""
+    from core.masivo import cargar_correcciones, escribir_correcciones
+
+    try:
+        existentes = cargar_correcciones(CORRECCIONES)  # se relee: pudo editarse mientras se procesaba
+        if not (nuevas or existentes):
+            return
+        ruta = escribir_correcciones(CORRECCIONES, existentes, nuevas, vistos)
+    except Exception as e:  # noqa: BLE001 - los resultados ya están escritos; solo falta esta lista
+        log.error("No se pudo actualizar %s: %s. Ciérralo si está abierto y vuelve a ejecutar.", CORRECCIONES, e)
+        return
+    print(f"PDFs por corregir: {len(nuevas)}. Llena {ruta} y vuelve a ejecutar.")
+
+
 def main() -> None:
     archivo_log = configurar_logging()
     inicio = time.perf_counter()
     log.info("Inicio. Log detallado en: %s", archivo_log)
     log.debug("Python %s | ejecutable %s", sys.version.split()[0], sys.executable)
     # Se importan aquí para que una dependencia faltante quede registrada en el log.
-    from core.masivo import Estado, Municipios, reorganizar
+    from core.masivo import Estado, Municipios, cargar_correcciones, reorganizar
+    from core.fechas import tesseract_listo
     from core.proceso import cargar_reglas
 
     try:
@@ -159,12 +176,25 @@ def main() -> None:
         log.error("Error en las reglas: %s", e)
         sys.exit(1)
     municipios = Municipios(reglas.get("municipios", []), reglas.get("alias_municipios"))
+    if falta := tesseract_listo():  # avisar ahora, no tras procesar cientos de PDFs
+        log.warning("OCR no disponible: %s. Las actas escaneadas no se podrán leer; vuelve a abrir file.bat "
+                    "para instalarlo.", falta)
+        if elegir("¿Qué quieres hacer?", ["Continuar sin OCR (las escaneadas se reintentan la próxima vez)",
+                                          "Salir"]) == 2:
+            sys.exit(1)
 
     hubo_ilegibles = False
     while True:
         # Cada análisis empieza de cero en una carpeta nueva: los anteriores quedan como historial.
         salida = REPORTES / f"EXTRACCION_{dt.datetime.now():%d-%m-%Y_%H-%M-%S}"
         estado = Estado(salida)
+        try:  # se relee en cada análisis: pudo editarse mientras tanto
+            correcciones = cargar_correcciones(CORRECCIONES)
+            log.info("Correcciones a mano: %d filas en %s", len(correcciones), CORRECCIONES)
+        except Exception as e:  # noqa: BLE001 - sin poder leerlo, no se reescribe (se perdería lo escrito)
+            log.error("No se pudo leer %s (%s): no se aplican correcciones ni se actualiza.", CORRECCIONES, e)
+            correcciones = None
+        estado.correcciones = correcciones or {}
         while procesar_carpeta(pedir_carpeta(), estado, municipios) and elegir(
                 "¿Qué quieres hacer ahora?",
                 ["Agregar otra carpeta (tanda manual o carpeta dividida a mano)", TERMINAR]) == 1:
@@ -187,6 +217,9 @@ def main() -> None:
                   f"{conteo.get('NO_ES_ACTA', 0)} | duplicados: {conteo.get('DUPLICADO', 0)} | "
                   f"no se pudieron leer: {conteo.get('PDF_NO_ABRE', 0)}")
             print(f"Resultados en {salida}\nReporte general: {resultado['reporte']}")
+            if correcciones is not None:
+                guardar_correcciones(resultado["correcciones"], {r["sha"] for r in estado.registros.values()
+                                                                 if r["estado"] != "PDF_NO_ABRE"})  # no analizado
             hubo_ilegibles |= bool(conteo.get("PDF_NO_ABRE"))
         if elegir("Análisis terminado. ¿Qué quieres hacer ahora?",
                   ["Iniciar un nuevo análisis", "Salir"]) == 2:
