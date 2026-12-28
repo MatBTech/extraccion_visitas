@@ -138,10 +138,10 @@ class TestMasivo(unittest.TestCase):
                          ["GUATAPE", "REPORTE_GENERAL.xlsx", "SAN_RAFAEL", "_estado"])
         # Actas + EQUIPOS (cambios de serial) + INFORME (cambios entre actas y errores/inconsistencias).
         self.assertEqual(sorted(p.name for p in sede155.iterdir()), [
-            "ALCANCE_155_QUEBRADONA_06-02-2026.pdf", "EQUIPOS_155.xlsx", "INFORME_155.txt",
-            "VISITA_155_QUEBRADONA_01-06-2026.pdf"])
+            "ALCANCE_155_QUEBRADONA.pdf", "EQUIPOS_155.xlsx", "INFORME_155.txt",
+            "VISITA_155_QUEBRADONA.pdf"])
         self.assertEqual(sorted(p.name for p in sede20.iterdir()), [
-            "ALCANCE_20_CENTRO_10-03-2026.pdf", "ENTREGA_20_CENTRO_05-01-2026.pdf", "EQUIPOS_20.xlsx",
+            "ALCANCE_20_CENTRO.pdf", "ENTREGA_20_CENTRO.pdf", "EQUIPOS_20.xlsx",
             "INFORME_20.txt"])
         informe = (sede155 / "INFORME_155.txt").read_text(encoding="utf-8-sig")
         self.assertIn("ERRORES E INCONSISTENCIAS A REVISAR", informe)
@@ -179,8 +179,8 @@ class TestMasivo(unittest.TestCase):
 
         self._procesar()
         nombres = sorted(p.name for p in (self.salida / "SAN_RAFAEL" / "155_QUEBRADONA").iterdir())
-        self.assertIn("ALCANCE_155_QUEBRADONA_06-03-2026.pdf", nombres)
-        self.assertIn("ALCANCE_155_QUEBRADONA_06-02-2026.pdf", nombres)
+        self.assertIn("ALCANCE_155_QUEBRADONA_2.pdf", nombres)  # el más reciente
+        self.assertIn("ALCANCE_155_QUEBRADONA.pdf", nombres)
         self.assertEqual(sum(n.startswith("VISITA_155") for n in nombres), 2)
         self.assertFalse(any("FECHA_PENDIENTE" in r["archivo"] for r in Estado(self.salida).registros.values()))
 
@@ -207,7 +207,7 @@ class TestMasivo(unittest.TestCase):
         _pdf(self.entrada / "ACTA_ALCANCE_ID30.pdf", ALCANCE_20.replace("CENTRO", 'C.E.R. "EL ROBLE": SEDE <2>?*|'))
         self._procesar()
         carpeta = self.salida / "GUATAPE" / "30_C.E.R._EL_ROBLE_SEDE_2"
-        self.assertEqual([p.name for p in carpeta.glob("*.pdf")], ["ALCANCE_30_C.E.R._EL_ROBLE_SEDE_2_10-03-2026.pdf"])
+        self.assertEqual([p.name for p in carpeta.glob("*.pdf")], ["ALCANCE_30_C.E.R._EL_ROBLE_SEDE_2.pdf"])
 
     def test_volver_a_ejecutar_no_duplica_ni_mueve(self):
         self._procesar()
@@ -364,7 +364,8 @@ class TestCorrecciones(unittest.TestCase):
     def tearDown(self):
         self._tmp.cleanup()
 
-    def _correr(self, nombre: str, ocr=lambda datos, paginas=None: ""):  # OCR simulado: el real tarda
+    # OCR simulado: el real tarda.
+    def _correr(self, nombre: str, ocr=lambda datos, paginas=None, blanco_negro=False: ""):
         estado = Estado(self.tmp / nombre)  # cada ejecución en una carpeta nueva, como en la aplicación
         estado.correcciones = cargar_correcciones(self.ruta)
         with mock.patch("core.masivo.ocr_pdf", ocr), mock.patch("core.fechas.ocr_pdf", ocr):
@@ -420,7 +421,7 @@ class TestCorrecciones(unittest.TestCase):
         doc.save(self.entrada / "scan001.pdf")
         llamadas = []
 
-        def ocr_falso(datos, paginas=None):
+        def ocr_falso(datos, paginas=None, blanco_negro=False):
             llamadas.append(paginas)
             return VISITA_155
 
@@ -439,6 +440,7 @@ class TestCorrecciones(unittest.TestCase):
         self._correr("EXTRACCION_1")
         fila = next(iter(cargar_correcciones(self.ruta).values()))
         self.assertIn("no se leyó el serial de", fila["Problema"])
+        self.assertIn("Punto PoE (2 de 2)", fila["Problema"])  # todas las sedes tienen 2 por defecto
         self.assertIn("UPS interactiva 750VA", fila)  # hay columna para cada equipo
 
         libro = load_workbook(self.ruta)

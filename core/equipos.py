@@ -92,6 +92,19 @@ def equipos_desde_texto(texto: str, reglas: dict) -> list[dict]:
     return filas
 
 
+def cantidades_declaradas(texto: str, reglas: dict) -> dict[str, int]:
+    """Cantidades de la tabla 'Nombre / CANT' del acta de entrega ('Punto PoE  2'), que va antes de la tabla
+    de seriales. Solo los equipos cuya cantidad se pudo leer."""
+    ini = INICIO.search(texto)
+    cabecera = texto[:ini.start()] if ini else ""
+    salida = {}
+    for e in reglas["equipos"]:
+        m = re.search(re.escape(e["nombre"]) + r"\s+(\d{1,2})(?!\d)", cabecera, re.IGNORECASE)
+        if m and int(m.group(1)) > 0:
+            salida[e["nombre"]] = int(m.group(1))
+    return salida
+
+
 def corregir_equipos(lista: list[dict], manual: dict[str, list[str]]) -> list[dict]:
     """Aplica los seriales escritos a mano (CORRECCIONES.xlsx): reemplazan los leídos de ese equipo, y los
     'Sin identificar' del acta salen (quien corrigió ya revisó el PDF)."""

@@ -73,6 +73,29 @@ class TestEquipos(unittest.TestCase):
         # Serial solo con números (UPS Epcom) y serial con el nombre ilegible: ninguno se descarta.
         self.assertEqual(filas, {"240422511003": "UPS interactiva 750VA", "W4ZD12PRQRVS": "Sin identificar"})
 
+    def test_cantidades_de_la_tabla_de_la_entrega(self):
+        from core.equipos import cantidades_declaradas
+
+        texto = ("se relacionan los siguientes dispositivos que fueron instalados:\nNombre\nCANT\n"
+                 "Equipo última milla (Kit)\n    1\nRouter \n    1\nPunto PoE\n    3\nAP Indoor \n   1\n"
+                 "Nombres y Seriales de los dispositivos instalados;\nPOE1_CHANNELWELL G1UP2VJ006680\n")
+        self.assertEqual(cantidades_declaradas(texto, REGLAS),
+                         {"Equipo última milla (Kit)": 1, "Router": 1, "Punto PoE": 3, "AP Indoor": 1})
+        self.assertEqual(cantidades_declaradas(ALCANCE, REGLAS), {})  # el alcance no trae tabla de cantidades
+
+    def test_sede_con_mas_equipos_de_los_normales(self):
+        from core.proceso import ResultadoSede, _tablas_equipos
+
+        entrega = ("Nombre\nCANT\nPunto PoE\n    3\nNombres y Seriales de los dispositivos instalados;\n"
+                   "POE1_CHANNELWELL G1UP2VJ006680\nPOE2_CHANNELWELL G1UP2VJ006613\nNOMBRE DE LA RED (Interna): X")
+        res = ResultadoSede(info={"id": "1"})
+        res.filas.append({"NOMBRE_NORMALIZADO": "E.pdf", "TIPO_ACTA": "ENTREGA", "FECHA_ACTA": "01-07-2025",
+                          "TIPO_SOPORTE": "DESPUES_DOCUMENTOS", "HASH_SHA256": "x"})
+        _tablas_equipos(res, REGLAS, {"E.pdf": entrega})
+        self.assertIn("Punto PoE (1 de 3)", " ".join(res.por_corregir["E.pdf"]))  # la tabla dice 3 y se leyeron 2
+        poe = [f for f in res.final if f[0] == "Punto PoE"]
+        self.assertEqual([f[5] for f in poe], ["Sin cambios", "Sin cambios", "Serial no leído"])
+
     def test_equipo_sin_serial_legible_queda_con_nota(self):
         from openpyxl import load_workbook
 
@@ -219,10 +242,29 @@ class TestOcr(unittest.TestCase):
         for i in range(7):
             doc.new_page(width=100 + i, height=100)  # el ancho identifica la página
         datos = doc.tobytes()
-        ancho = lambda imagen: str(round(imagen.width * 72 / 300) - 100)  # noqa: E731 - página según su ancho
+        ancho = lambda imagen, blanco_negro=False: str(round(imagen.width * 72 / 300) - 100)  # noqa: E731 - página según su ancho
         with mock.patch.object(fechas, "HILOS_OCR", 3), mock.patch.object(fechas, "_ocr_pagina", ancho):
             self.assertEqual(fechas.ocr_pdf(datos), "0\n1\n2\n3\n4\n5\n6")  # 3 grupos: 3 + 3 + 1
             self.assertEqual(fechas.ocr_pdf(datos, 1), "0")
+
+    def test_sin_fecha_relee_la_primera_pagina_en_blanco_y_negro(self):
+        from unittest import mock
+
+        import pymupdf as fitz  # PyMuPDF
+
+        from core import fechas
+        doc = fitz.open()
+        doc.new_page()  # escaneado sin texto ni fecha de creación
+        doc.set_metadata({})
+        llamadas = []
+
+        def ocr(datos, paginas=None, blanco_negro=False):
+            llamadas.append((paginas, blanco_negro))
+            return "FECHA 23/04/2025" if blanco_negro else "FECHA\nMUNICIPIO ABEJORRAL"  # en gris no sale
+
+        with mock.patch.object(fechas, "ocr_pdf", ocr):
+            self.assertEqual(extraer_fecha_pdf(doc.tobytes())["fecha"], dt.date(2025, 4, 23))
+        self.assertEqual(llamadas, [(None, False), (1, True)])  # el respaldo solo con la primera página
 
 
 class TestProcesoLocal(unittest.TestCase):
@@ -252,12 +294,12 @@ class TestProcesoLocal(unittest.TestCase):
         self.assertNotIn("ACTA_VISITA_1550.pdf", por_original)
         self.assertIn("FORMATO ACTA_VISITA V4 ID155.pdf", por_original)
 
-        # Sin fecha en carpeta ni PDF legible: queda como FECHA_PENDIENTE
+        # Sin fecha en el nombre: TIPO_ID_SEDE.pdf (la fecha va en el Excel)
         self.assertEqual(por_original["ACTA_ALCANCE_ID#155.pdf"]["NOMBRE_NORMALIZADO"],
-                         "ALCANCE_155_QUEBRADONA_FECHA_PENDIENTE.pdf")
+                         "ALCANCE_155_QUEBRADONA.pdf")
         # Fecha tomada de la carpeta 01_06_2026
         self.assertEqual(por_original["ACTA_VISITA_155 (1).pdf"]["NOMBRE_NORMALIZADO"],
-                         "VISITA_155_QUEBRADONA_01-06-2026.pdf")
+                         "VISITA_155_QUEBRADONA.pdf")
         self.assertEqual(por_original["ACTA_VISITA_155 (1).pdf"]["FUENTE_FECHA"], "CARPETA")
         # Mismo contenido que otra acta: se marca como duplicado y no se copia
         self.assertEqual(por_original["ACTA_ENTREGA_ID155.pdf"]["ESTADO"], "DUPLICADO")
@@ -268,8 +310,8 @@ class TestProcesoLocal(unittest.TestCase):
         salida = self.sede / "EXTRACCION_ACTAS"
         escribir_local(res, salida)
         nombres = {f.name for f in salida.iterdir()}
-        self.assertIn("VISITA_155_QUEBRADONA_01-06-2026.pdf", nombres)
-        self.assertIn("ALCANCE_155_QUEBRADONA_FECHA_PENDIENTE.pdf", nombres)
+        self.assertIn("VISITA_155_QUEBRADONA.pdf", nombres)
+        self.assertIn("ALCANCE_155_QUEBRADONA.pdf", nombres)
         self.assertTrue(all(f.is_file() and f.suffix == ".pdf" for f in salida.iterdir()))
 
     def test_error_en_una_ubicacion_no_pierde_las_demas(self):

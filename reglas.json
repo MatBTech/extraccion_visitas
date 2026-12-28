@@ -21,12 +21,12 @@
     }
   ],
   "equipos": [
-    {"nombre": "Equipo última milla (Kit)", "claves": ["ULTIMAMILLA", "STARLINK", "KIT"]},
-    {"nombre": "Router", "claves": ["ROUTER", "MIKROTIK"]},
-    {"nombre": "Punto PoE", "claves": ["POE"]},
-    {"nombre": "AP Indoor", "claves": ["APINDOOR", "INDOOR"]},
-    {"nombre": "AP Outdoor", "claves": ["APOUTDOOR", "OUTDOOR"]},
-    {"nombre": "UPS interactiva 750VA", "claves": ["UPS"]}
+    {"nombre": "Equipo última milla (Kit)", "claves": ["ULTIMAMILLA", "STARLINK", "KIT"], "cantidad": 1},
+    {"nombre": "Router", "claves": ["ROUTER", "MIKROTIK"], "cantidad": 1},
+    {"nombre": "Punto PoE", "claves": ["POE"], "cantidad": 2},
+    {"nombre": "AP Indoor", "claves": ["APINDOOR", "INDOOR"], "cantidad": 1},
+    {"nombre": "AP Outdoor", "claves": ["APOUTDOOR", "OUTDOOR"], "cantidad": 1},
+    {"nombre": "UPS interactiva 750VA", "claves": ["UPS"], "cantidad": 1}
   ],
   "municipios": [
     "Abejorral", "Abriaquí", "Alejandría", "Amagá", "Amalfi", "Andes", "Angelópolis", "Angostura", "Anorí", "Anzá",

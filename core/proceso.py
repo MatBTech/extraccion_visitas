@@ -4,6 +4,7 @@ No sabe si los datos vienen de disco o de SharePoint; eso lo decide la fuente.
 """
 from __future__ import annotations
 
+import collections
 import csv
 import datetime as dt
 import hashlib
@@ -17,8 +18,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from .equipos import (SIN_IDENTIFICAR, _filas_final, cambios_desde_observaciones, comparar, consolidado,
-                      corregir_equipos, equipos_desde_texto, excel_bytes, informe_bytes, observaciones_desde_texto,
-                      seguir_cambios)
+                      cantidades_declaradas, corregir_equipos, equipos_desde_texto, excel_bytes, informe_bytes,
+                      observaciones_desde_texto, seguir_cambios)
 from .fechas import extraer_fecha_pdf, texto_pdf
 from .texto import carpeta_sede, clave_carpeta, es_acta, fecha_desde_cadena, fecha_desde_nombre
 
@@ -67,6 +68,10 @@ def cargar_reglas(ruta) -> dict:
         faltan = [k for k in ("salida", "ruta", "recursivo", "tipos") if k not in ub]
         if faltan:
             raise ValueError(f"{ruta}: la ubicación #{i + 1} no tiene {', '.join(faltan)}.")
+    for e in reglas.get("equipos", []):
+        if not (isinstance(e.get("cantidad", 1), int) and e.get("cantidad", 1) >= 1):
+            raise ValueError(f"{ruta}: la 'cantidad' del equipo {e.get('nombre')!r} debe ser un número entero "
+                             "de 1 o más.")
     return reglas
 
 
@@ -86,10 +91,10 @@ def _recorrer(fuente, ref, recursivo: bool, cadena: tuple[str, ...] = ()):
             yield from _recorrer(fuente, r, True, cadena + (nombre,))
 
 
-def _nombre_salida(tipo: str, info: dict, fecha, usados: set[str]) -> str:
-    sufijo = fecha.strftime("%d-%m-%Y") if fecha else "FECHA_PENDIENTE"
+def _nombre_salida(tipo: str, info: dict, usados: set[str]) -> str:
+    """TIPO_ID_SEDE.pdf, sin fecha (va en los Excel y el informe); si se repite, _2, _3…"""
     sede = info["nombre"].replace(" ", "_")
-    base = "_".join(p for p in (tipo, info["id"], sede, sufijo) if p)
+    base = "_".join(p for p in (tipo, info["id"], sede) if p)
     nombre, n = f"{base}.pdf", 2
     while nombre in usados:
         nombre = f"{base}_{n}.pdf"
@@ -149,7 +154,7 @@ def _procesar_acta(fuente, aref, nombre, tipo, ub, info, cadena, hashes, usados,
         obs.append(f"idéntico a {hashes[sha]}")
         nombre_salida = ""
     else:
-        nombre_salida = _nombre_salida(tipo, info, fecha, usados)
+        nombre_salida = _nombre_salida(tipo, info, usados)
         hashes[sha] = nombre_salida
         res.archivos.append((nombre_salida, data))
 
@@ -197,9 +202,17 @@ def _tablas_equipos(res: ResultadoSede, reglas: dict, textos: dict[str, str | No
         res.registrar(f"{archivo}: {aviso}: revisar el PDF", logging.WARNING)
         res.por_corregir.setdefault(archivo, []).append(f"{aviso}: {correccion}")
 
-    for f in filas:
-        if f["TIPO_ACTA"] not in ("ALCANCE", "ENTREGA"):
-            continue
+    con_equipos = [f for f in filas if f["TIPO_ACTA"] in ("ALCANCE", "ENTREGA")]
+    # Cuántos de cada equipo tiene la sede: lo que declare alguna de sus actas (la entrega trae la tabla de
+    # cantidades) o, si ninguna lo dice, la cantidad por defecto de reglas.json (todas las sedes tienen lo mismo).
+    declaradas: dict[str, int] = {}
+    for f in con_equipos:
+        for nombre, n in cantidades_declaradas(texto(f) or "", reglas).items():
+            declaradas[nombre] = max(n, declaradas.get(nombre, 0))
+    esperado: dict[str, int] = {e["nombre"]: declaradas.get(e["nombre"]) or int(e.get("cantidad", 1))
+                                for e in reglas["equipos"]}
+
+    for f in con_equipos:
         archivo = f["NOMBRE_NORMALIZADO"]
         manual = (corregidos or {}).get(archivo)
         if (t := texto(f)) is None and not manual:
@@ -211,10 +224,18 @@ def _tablas_equipos(res: ResultadoSede, reglas: dict, textos: dict[str, str | No
             revisar(archivo, "no se leyó ningún equipo con serial (¿escaneado ilegible?)",
                     "escribe el serial de cada equipo en su columna")
             continue
-        leidos = {e["Nombre"] for e in lista}
-        faltan = [e["nombre"] for e in reglas["equipos"] if e["nombre"] not in leidos]
+        conteo = collections.Counter(e["Nombre"] for e in lista)
+        # Uno por cada unidad que falta: con 2 Puntos PoE y 1 leído, falta 1 (queda su fila en la hoja Final).
+        faltan = [n for n, total in esperado.items() for _ in range(total - conteo[n])]
         if faltan:
-            revisar(archivo, f"no se leyó el serial de {', '.join(faltan)}", "escríbelo en la columna del equipo")
+            detalle = [n if esperado[n] == 1 else f"{n} ({faltan.count(n)} de {esperado[n]})"
+                       for n in dict.fromkeys(faltan)]
+            revisar(archivo, f"no se leyó el serial de {', '.join(detalle)}",
+                    "escríbelo en la columna del equipo (varios separados por coma)")
+        if sobran := [f"{n}: {conteo[n]} seriales y la sede tiene {total}" for n, total in esperado.items()
+                      if conteo[n] > total]:
+            revisar(archivo, f"más seriales de los esperados ({'; '.join(sobran)})",
+                    "si alguno está mal leído o repetido, escribe los correctos en la columna del equipo")
         if sin := [e["Serial"] for e in lista if e["Nombre"] == SIN_IDENTIFICAR]:
             revisar(archivo, f"seriales sin equipo reconocido ({', '.join(sin)})",
                     "escribe cada serial en la columna de su equipo")

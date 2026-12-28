@@ -69,7 +69,7 @@ Después indica cuántos PDFs encontró y deja elegir entre procesar **todos** o
 
 **Temporal (pruebas masivas):** no se escribe nada en la carpeta original. Cada ejecución crea una carpeta nueva `Descargas\reportes\EXTRACCION_<DD-MM-YYYY_HH-MM-SS>` en el equipo donde se ejecuta. Las anteriores no se tocan y quedan como historial. Contiene:
 
-- `<MUNICIPIO>\<ID>_<SEDE>\` con las actas renombradas como `TIPO_ID_NOMBRESEDE_DD-MM-YYYY.pdf` (por ejemplo `VISITA_155_QUEBRADONA_01-06-2026.pdf`; si dos coinciden en nombre se añade `_2`, `_3`…), `EQUIPOS_<ID>.xlsx` (equipos y cambios de serial) e `INFORME_<ID>.txt` (cambios entre actas y, al final, los **errores e inconsistencias** de los PDF de la sede: sin fecha, sin ID, municipios o nombres distintos, cambios de serial a revisar). Ver [Equipos](#equipos-alcance--entrega).
+- `<MUNICIPIO>\<ID>_<SEDE>\` con las actas renombradas como `TIPO_ID_NOMBRESEDE.pdf`, sin fecha (por ejemplo `VISITA_155_QUEBRADONA.pdf`; si la sede tiene varias del mismo tipo, la más antigua va sin número y las siguientes con `_2`, `_3`…), `EQUIPOS_<ID>.xlsx` (equipos y cambios de serial) e `INFORME_<ID>.txt` (cambios entre actas y, al final, los **errores e inconsistencias** de los PDF de la sede: sin fecha, sin ID, municipios o nombres distintos, cambios de serial a revisar). Ver [Equipos](#equipos-alcance--entrega).
 - `REPORTE_GENERAL.xlsx`, generado al terminar: el mismo consolidado de antes (hojas **Final**, **Equipos**, **Cambios de serial** y **Observaciones**) con **todas las sedes analizadas** una debajo de otra, ordenadas por municipio y sede (la columna `Carpeta` es `MUNICIPIO\ID_SEDE`), sin hojas por municipio ni por sede. Luego, la hoja **Sin clasificar** (PDFs que no son actas, duplicados o ilegibles) y la hoja **Revisar**: todos los errores e inconsistencias de los informes de las sedes en una sola lista. Si el reporte está abierto en Excel, se guarda una copia con la fecha en el nombre.
 
 ### Corregir a mano (`CORRECCIONES.xlsx`)
@@ -125,9 +125,11 @@ Están en `reglas.json`, sin tocar el código:
 
 1. Fecha en el nombre de la carpeta (DD-MM-YYYY) o, si no hay, en el nombre del archivo.
 2. Texto del PDF (fecha de visita, del acta, de entrega, "en la ciudad de…", 01/06/2026, 2026-06-01, "marzo 15 de 2026").
-3. Si el texto no tiene fecha, OCR en español.
+3. Si el texto no tiene fecha, OCR en español (imagen en gris, lectura fila por fila para no separar cada equipo de su serial). Si así tampoco aparece, se vuelve a leer el encabezado de la primera página en blanco y negro, porque la fecha suele estar impresa en gris claro (unos segundos más por acta escaneada sin fecha).
 4. Último recurso: fecha de creación guardada en el PDF (`PDF_METADATOS`, confianza BAJA, queda en `REVISAR`).
-5. Si no hay ninguna, el archivo se conserva como `FECHA_PENDIENTE` y queda en `REVISAR`.
+5. Si no hay ninguna, la fecha queda como `FECHA_PENDIENTE` en los Excel y el acta queda en `REVISAR`.
+
+La fecha no va en el nombre del archivo: se usa para ordenar las actas y aparece en los Excel y el informe.
 
 ## Equipos (alcance / entrega)
 
@@ -145,6 +147,8 @@ con el Punto PoE del alcance que tenga su mismo serial, y el informe muestra el 
 Los nombres se relacionan por palabras clave definidas en `reglas.json` (`equipos` y `marcas`):
 `AP Outdoor` del alcance = `SERIAL_APOUTDOOR_CAMBIUMNETWORKS_…` de la entrega. Para un equipo nuevo, añade su clave allí.
 Al comparar seriales, `O`/`0` e `I`/`1` se consideran iguales (errores típicos del OCR).
+
+**Cuántos equipos debe tener cada sede:** todas tienen la misma dotación, definida con `cantidad` en `equipos` de `reglas.json` (1 de cada uno y 2 Puntos PoE). Si la tabla de cantidades de la entrega (`Nombre / CANT`) dice otra cosa, por ejemplo una sede con 3 Puntos PoE, manda lo que diga el acta, también para el alcance de esa sede. Cada acta se revisa unidad por unidad: con 2 Puntos PoE y 1 serial leído, el informe y `CORRECCIONES.xlsx` dicen `Punto PoE (1 de 2)` y la hoja Final tiene una fila "Serial no leído" por cada unidad que falta. Si se leen más seriales de los que tiene la sede, también se avisa (puede ser un serial repetido o mal leído).
 
 ## Cambios de serial (soporte técnico / soporte de mejora)
 

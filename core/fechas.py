@@ -100,6 +100,9 @@ TESSERACT_WINDOWS = [r"C:\Program Files\Tesseract-OCR\tesseract.exe",
 
 # Páginas que se leen a la vez: cada una es un proceso de Tesseract, y cada imagen a 300 dpi ocupa ~25 MB.
 HILOS_OCR = min(8, os.cpu_count() or 1)
+# shortcut: umbral fijo probado con los escaneos de CamScanner de Abejorral; si otros escaneos salen en negro, usar
+# un umbral adaptativo (Otsu).
+UMBRAL_OCR = 150
 
 
 def _configurar_tesseract():
@@ -110,7 +113,7 @@ def _configurar_tesseract():
     return pytesseract
 
 
-def _ocr_pagina(imagen) -> str:
+def _ocr_pagina(imagen, blanco_negro: bool = False) -> str:
     pytesseract = _configurar_tesseract()
     # Hay páginas escaneadas de cabeza o de lado: se enderezan con el detector de orientación (osd).
     # Con la imagen completa: reducida es más rápido pero puso de cabeza una página derecha.
@@ -120,11 +123,21 @@ def _ocr_pagina(imagen) -> str:
         giro = 0
     if giro:
         imagen = imagen.rotate(-giro, expand=True)
-    return pytesseract.image_to_string(imagen, lang="spa")
+    from PIL import ImageOps
+
+    # Gris con contraste: ~25 % más rápido, igual o mejor lectura. psm 4 (fila por fila): con el modo por defecto
+    # la tabla de equipos se leía por columnas y no se sabía qué serial era de qué equipo (psm 6 lee menos exacto).
+    # blanco_negro (umbral): lee el texto impreso en gris claro, como la fecha del acta, pero lee peor la tabla.
+    if blanco_negro:  # solo para buscar la fecha, que va en el encabezado: basta la parte de arriba
+        imagen = imagen.crop((0, 0, imagen.width, int(imagen.height * 0.4)))
+    gris = ImageOps.autocontrast(ImageOps.grayscale(imagen))
+    if blanco_negro:
+        gris = gris.point(lambda v: 255 if v > UMBRAL_OCR else 0)
+    return pytesseract.image_to_string(gris, lang="spa", config="--psm 4")
 
 
 @functools.lru_cache(maxsize=16)  # la fecha y los equipos leen el mismo PDF: OCR una sola vez
-def ocr_pdf(datos: bytes, paginas: int | None = None) -> str:
+def ocr_pdf(datos: bytes, paginas: int | None = None, blanco_negro: bool = False) -> str:
     """Texto por OCR de todo el PDF o solo de sus primeras 'paginas', varias páginas a la vez."""
     from concurrent.futures import ThreadPoolExecutor
 
@@ -138,7 +151,8 @@ def ocr_pdf(datos: bytes, paginas: int | None = None) -> str:
             for i in range(inicio, min(inicio + HILOS_OCR, total)):
                 pix = doc[i].get_pixmap(dpi=300)  # PyMuPDF no admite hilos: se renderiza aquí
                 imagenes.append(Image.frombytes("RGB", (pix.width, pix.height), pix.samples))
-            partes += hilos.map(_ocr_pagina, imagenes)  # Tesseract corre en procesos aparte: sí van en paralelo
+            # Tesseract corre en procesos aparte: sí van en paralelo
+            partes += hilos.map(functools.partial(_ocr_pagina, blanco_negro=blanco_negro), imagenes)
     return "\n".join(partes)
 
 
@@ -184,7 +198,8 @@ def extraer_fecha_pdf(datos: bytes, usar_ocr: bool = True) -> dict | None:
         if usar_ocr:
             # El texto puede ser solo un encabezado con el cuerpo escaneado: se intenta OCR igual.
             try:
-                res = fecha_desde_texto(ocr_pdf(datos))
+                # Sin fecha: la primera página otra vez en blanco y negro (la fecha suele ir impresa en gris claro).
+                res = fecha_desde_texto(ocr_pdf(datos)) or fecha_desde_texto(ocr_pdf(datos, 1, blanco_negro=True))
             except Exception as e:  # noqa: BLE001
                 log.warning("OCR no disponible: %s", e)
             if res:

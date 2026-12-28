@@ -105,7 +105,7 @@ class Municipios:
 
 def sede_desde_texto(texto: str) -> str:
     for rx in RX_SEDE:
-        if (m := rx.search(texto)) and (nombre := " ".join(normalizar(m.group(1).strip(" :\"'“”")).split())):
+        if (m := rx.search(texto)) and (nombre := " ".join(normalizar(m.group(1).strip(" :\"'“”|")).split())):
             return nombre
     return ""
 
@@ -436,7 +436,7 @@ def _mas_comun(valores: list[str]) -> str:
     return collections.Counter(valores).most_common(1)[0][0] if valores else ""
 
 
-def _mover(estado: Estado, r: dict, carpeta: Path, info: dict, fecha) -> None:
+def _mover(estado: Estado, r: dict, carpeta: Path, info: dict) -> None:
     """Pone el PDF del acta en la carpeta de su sede, sin pisar nunca otro archivo."""
     candidatos = ([estado.raiz / r["ubicacion"]] if r["ubicacion"] else []) + [estado.dir / "pdfs" / f"{r['sha']}.pdf"]
     actual = next((p for p in candidatos if p.exists()), None)
@@ -450,7 +450,7 @@ def _mover(estado: Estado, r: dict, carpeta: Path, info: dict, fecha) -> None:
     usados = {p.name for p in carpeta.iterdir()}  # incluye archivos que aún no se han movido de aquí
     # La sede viene del texto/OCR del acta: puede traer comillas, ':' o '?', que Windows no admite en un archivo.
     sede = {**info, "nombre": _seguro(info["nombre"]) if info["nombre"] else ""}
-    destino = carpeta / _nombre_salida(r["tipo"], sede, fecha, usados)
+    destino = carpeta / _nombre_salida(r["tipo"], sede, usados)
     if actual.parent == estado.dir / "pdfs":  # copia: dos actas con otra fecha de carpeta comparten el PDF
         shutil.copy2(actual, destino)
     else:
@@ -543,7 +543,7 @@ def reorganizar(estado: Estado, reglas: dict) -> dict:
         textos, corregidos, por_archivo = {}, {}, {}
         for r in sorted(grupo, key=lambda r: (r["fecha"] or "9999", r["ruta"])):
             fecha = dt.date.fromisoformat(r["fecha"]) if r["fecha"] else None
-            _mover(estado, r, carpeta, info, fecha)
+            _mover(estado, r, carpeta, info)
             if not r["ubicacion"]:
                 continue
             archivo = Path(r["ubicacion"]).name
