@@ -99,7 +99,8 @@ def cantidades_declaradas(texto: str, reglas: dict) -> dict[str, int]:
     cabecera = texto[:ini.start()] if ini else ""
     salida = {}
     for e in reglas["equipos"]:
-        m = re.search(re.escape(e["nombre"]) + r"\s+(\d{1,2})(?!\d)", cabecera, re.IGNORECASE)
+        # El formato viejo dice 'Router (MARCA)  1' o 'AP Indoor MARCA  1'.
+        m = re.search(re.escape(e["nombre"]) + r"\s*(?:\(?MARCA\)?)?\s+(\d{1,2})(?!\d)", cabecera, re.IGNORECASE)
         if m and int(m.group(1)) > 0:
             salida[e["nombre"]] = int(m.group(1))
     return salida

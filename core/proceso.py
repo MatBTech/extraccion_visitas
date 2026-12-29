@@ -21,7 +21,7 @@ from .equipos import (SIN_IDENTIFICAR, _filas_final, cambios_desde_observaciones
                       cantidades_declaradas, corregir_equipos, equipos_desde_texto, excel_bytes, informe_bytes,
                       observaciones_desde_texto, seguir_cambios)
 from .fechas import extraer_fecha_pdf, texto_pdf
-from .texto import carpeta_sede, clave_carpeta, es_acta, fecha_desde_cadena, fecha_desde_nombre
+from .texto import clave_carpeta, es_acta, fecha_desde_cadena, fecha_desde_nombre
 
 log = logging.getLogger("actas")
 

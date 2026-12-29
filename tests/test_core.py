@@ -82,6 +82,9 @@ class TestEquipos(unittest.TestCase):
         self.assertEqual(cantidades_declaradas(texto, REGLAS),
                          {"Equipo última milla (Kit)": 1, "Router": 1, "Punto PoE": 3, "AP Indoor": 1})
         self.assertEqual(cantidades_declaradas(ALCANCE, REGLAS), {})  # el alcance no trae tabla de cantidades
+        viejo = texto.replace("Router \n", "Router (MARCA)\n").replace("AP Indoor \n", "AP Indoor MARCA\n")
+        self.assertEqual(cantidades_declaradas(viejo, REGLAS)["Router"], 1)
+        self.assertEqual(cantidades_declaradas(viejo, REGLAS)["AP Indoor"], 1)
 
     def test_sede_con_mas_equipos_de_los_normales(self):
         from core.proceso import ResultadoSede, _tablas_equipos
