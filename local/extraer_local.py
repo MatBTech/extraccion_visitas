@@ -66,9 +66,8 @@ def configurar_logging() -> Path:
 def preguntar(mensaje: str) -> str:
     try:
         return input(mensaje).strip()
-    except (EOFError, KeyboardInterrupt):
-        print("\nCancelado.")
-        sys.exit(1)
+    except EOFError:  # sin teclado (entrada cerrada): como Ctrl+C
+        raise KeyboardInterrupt from None
 
 
 def elegir(titulo: str, opciones: list[str]) -> int:
@@ -157,7 +156,10 @@ def guardar_correcciones(nuevas: list[dict], vistos: set[str], equipos: list[str
     except Exception as e:  # noqa: BLE001 - los resultados ya están escritos; solo falta esta lista
         log.error("No se pudo actualizar %s: %s. Ciérralo si está abierto y vuelve a ejecutar.", CORRECCIONES, e)
         return
-    print(f"PDFs por corregir: {len(nuevas)}. Llena {ruta} y vuelve a ejecutar.")
+    if nuevas:
+        print(f"PDFs por corregir: {len(nuevas)}. Llena {ruta} y vuelve a ejecutar.")
+    else:
+        print("No hay PDFs por corregir en este análisis.")
 
 
 def main() -> None:
@@ -186,7 +188,10 @@ def main() -> None:
     hubo_ilegibles = False
     while True:
         # Cada análisis empieza de cero en una carpeta nueva: los anteriores quedan como historial.
-        salida = REPORTES / f"EXTRACCION_{dt.datetime.now():%d-%m-%Y_%H-%M-%S}"
+        salida = base = REPORTES / f"EXTRACCION_{dt.datetime.now():%d-%m-%Y_%H-%M-%S}"
+        n = 2
+        while salida.exists():  # dos análisis en el mismo segundo: no se mezclan ni se pisan
+            salida, n = base.with_name(f"{base.name}_{n}"), n + 1
         estado = Estado(salida)
         try:  # se relee en cada análisis: pudo editarse mientras tanto
             correcciones = cargar_correcciones(CORRECCIONES)
@@ -195,10 +200,21 @@ def main() -> None:
             log.error("No se pudo leer %s (%s): no se aplican correcciones ni se actualiza.", CORRECCIONES, e)
             correcciones = None
         estado.correcciones = correcciones or {}
-        while procesar_carpeta(pedir_carpeta(), estado, municipios) and elegir(
-                "¿Qué quieres hacer ahora?",
-                ["Agregar otra carpeta (tanda manual o carpeta dividida a mano)", TERMINAR]) == 1:
-            pass
+        detenido = False
+        try:
+            while procesar_carpeta(pedir_carpeta(), estado, municipios) and elegir(
+                    "¿Qué quieres hacer ahora?",
+                    ["Agregar otra carpeta (tanda manual o carpeta dividida a mano)", TERMINAR]) == 1:
+                pass
+        except KeyboardInterrupt:  # Ctrl+C en un menú: lo procesado (quizá horas de OCR) no se pierde
+            if not estado.registros:  # la carpeta es de este análisis y solo tiene _estado vacío
+                shutil.rmtree(estado.dir, ignore_errors=True)
+                if not any(salida.iterdir()):
+                    salida.rmdir()
+                print("\nCancelado.")
+                sys.exit(1)
+            log.warning("Detenido por el usuario: se genera el reporte con lo procesado.")
+            detenido = True
 
         log.info("Organizando por municipio y sede y generando el reporte...")
         try:
@@ -222,7 +238,7 @@ def main() -> None:
                                                                  if r["estado"] != "PDF_NO_ABRE"},  # no analizado
                                      resultado["equipos"])
             hubo_ilegibles |= bool(conteo.get("PDF_NO_ABRE"))
-        if elegir("Análisis terminado. ¿Qué quieres hacer ahora?",
+        if detenido or elegir("Análisis terminado. ¿Qué quieres hacer ahora?",
                   ["Iniciar un nuevo análisis", "Salir"]) == 2:
             break
 
@@ -232,4 +248,8 @@ def main() -> None:
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except KeyboardInterrupt:  # en un menú sin análisis pendiente (inicio o 'Análisis terminado')
+        print("\nCancelado.")
+        sys.exit(1)

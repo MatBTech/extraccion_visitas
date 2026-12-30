@@ -87,6 +87,21 @@ class TestLectura(unittest.TestCase):
         # Sede escrita a mano que el OCR no leyó: no se toma el rótulo siguiente como sede.
         self.assertEqual(sede_desde_texto("NOMBRE INSTITUCIÓN O SEDE EDUCATIVA\nNOMBRE COMPLETO\n\nREPRESENTANTE"), "")
 
+    def test_mismo_nombre_de_sede_con_otra_puntuacion_no_es_conflicto(self):
+        from core.masivo import _nombre_sede
+
+        nombre, variantes = _nombre_sede([{"sede": "C. E. R CHOCO"}, {"sede": "C.E.R. EL CHOCO"},
+                                          {"sede": "C.E.R. EL CHOCO"}])
+        self.assertEqual((nombre, len(variantes)), ("C.E.R. EL CHOCO", 1))
+        # El nombre de un PDF digital manda sobre los del OCR, aunque estos sean más.
+        nombre, variantes = _nombre_sede([{"sede": "C.E.R LOS RASTROJOS"},
+                                          {"sede": "C.E.R. LOS RASTROJOS", "ocr": True},
+                                          {"sede": "CENTRO ENVCAAR VO DUYEN", "ocr": True},
+                                          {"sede": "CENTRO ENVCAAR VO DUYEN", "ocr": True}])
+        self.assertEqual((nombre, len(variantes)), ("C.E.R LOS RASTROJOS", 1))
+        # Dos nombres de verdad distintos sí se avisan.
+        self.assertEqual(len(_nombre_sede([{"sede": "LA PALMA"}, {"sede": "EL ROBLE"}])[1]), 2)
+
     def test_tipo_del_titulo_y_no_del_encabezado_de_pagina(self):
         texto = "Acta de Alcance - Contrato 24IA151F1473 – 2024-2026 Página 1 \n \nACTA DE VISITA: \nSERVICIO"
         self.assertEqual(RX_TIPO_CONTENIDO.search(texto).group(1).upper(), "VISITA")
@@ -202,6 +217,29 @@ class TestMasivo(unittest.TestCase):
         self.assertEqual(correr(["2", "2", "3"]), (False, 2))
         reorganizar(Estado(self.salida), REGLAS)
         self.assertTrue((self.salida / "REPORTE_GENERAL.xlsx").exists())
+
+    def test_ctrl_c_en_un_menu_genera_el_reporte_con_lo_analizado(self):
+        import builtins
+
+        import core.fechas
+        import local.extraer_local as app
+
+        def correr(respuestas):
+            with mock.patch.object(app, "REPORTES", self.salida), \
+                    mock.patch.object(app, "CORRECCIONES", self.salida / "CORRECCIONES.xlsx"), \
+                    mock.patch.object(app, "configurar_logging", return_value=self.tmp / "x.log"), \
+                    mock.patch.object(core.fechas, "tesseract_listo", return_value=""), \
+                    mock.patch.object(builtins, "input", side_effect=respuestas), mock.patch("builtins.print"):
+                app.main()
+
+        # Todos los PDF y Ctrl+C en '¿Qué quieres hacer ahora?': reporte con lo analizado, sin preguntar más.
+        correr([str(self.entrada), "1", KeyboardInterrupt])
+        self.assertEqual(len(list(self.salida.glob("EXTRACCION_*/REPORTE_GENERAL.xlsx"))), 1)
+        self.assertEqual(list(self.salida.glob("EXTRACCION_*/_estado")), [])
+        # Ctrl+C antes de analizar nada: se cierra sin dejar una carpeta vacía.
+        with self.assertRaises(SystemExit):
+            correr([KeyboardInterrupt])
+        self.assertEqual(len(list(self.salida.glob("EXTRACCION_*"))), 1)
 
     def test_sede_con_caracteres_no_validos_en_windows(self):
         _pdf(self.entrada / "ACTA_ALCANCE_ID30.pdf", ALCANCE_20.replace("CENTRO", 'C.E.R. "EL ROBLE": SEDE <2>?*|'))

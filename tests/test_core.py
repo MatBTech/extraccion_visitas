@@ -85,6 +85,48 @@ class TestEquipos(unittest.TestCase):
         viejo = texto.replace("Router \n", "Router (MARCA)\n").replace("AP Indoor \n", "AP Indoor MARCA\n")
         self.assertEqual(cantidades_declaradas(viejo, REGLAS)["Router"], 1)
         self.assertEqual(cantidades_declaradas(viejo, REGLAS)["AP Indoor"], 1)
+        # OCR de una entrega a mano: las columnas se mezclan y el '1' sale '4'; vale la cantidad por defecto.
+        ocr = "Nombre CANT Nombre CANT\nPunto de datos UPS interactiva 750va MARCA 4\nSERIAL\n"
+        self.assertEqual(cantidades_declaradas(ocr, REGLAS), {})
+
+    def test_seriales_del_ocr_se_confirman_con_la_visita_digital(self):
+        from core.equipos import SIN_IDENTIFICAR, confirmar_ocr
+
+        def e(nombre, serial):
+            return {"Nombre": nombre, "Marca": "N/A", "Serial": serial, "Original": ""}
+
+        visita = [{**e(n, s), "Acta": "VISITA_1.pdf"} for n, s in (
+            ("Equipo última milla (Kit)", "KIT304006996"), ("Router", "HEF08R6B3ZH/315/R4"),
+            ("Punto PoE", "N000900L017B2136002758"), ("Punto PoE", "N000900L017B2136002180"),
+            ("AP Indoor", "W6YL17X9TCCG"), ("UPS interactiva 750VA", "240422511024"))]
+        ocr = [e(SIN_IDENTIFICAR, "K1T304006996"), e("Router", "HEFOBR6B37H/315/84"),
+               e("Punto PoE", "NODO900L01782136002758"), e(SIN_IDENTIFICAR, "NOD0900L01782136002180"),
+               e("AP Indoor", "WEEYL17X9TCCG"), e("UPS interactiva 750VA", "240422511024"),
+               e(SIN_IDENTIFICAR, "NO0OG00LO11B2134007453")]  # a mano y mal leído: no se parece lo suficiente
+        res = confirmar_ocr(ocr, visita)
+        self.assertEqual([(r["Nombre"], r["Serial"]) for r in res[:6]], [(v["Nombre"], v["Serial"]) for v in visita])
+        self.assertEqual(res[0]["Nota"], "OK: el OCR leyó K1T304006996; se tomó el de VISITA_1.pdf")
+        self.assertEqual(res[5]["Nota"], "OK")  # igual en las dos
+        self.assertEqual(res[6]["Serial"], "NO0OG00LO11B2134007453")
+        self.assertIn("compáralo con el PDF", res[6]["Nota"])
+        self.assertIn("compáralo con el PDF", confirmar_ocr(ocr[:1], [])[0]["Nota"])  # sin acta digital
+
+    def test_alcance_escaneado_toma_los_seriales_de_la_visita(self):
+        from core.proceso import ResultadoSede, _tablas_equipos
+
+        alcance = "Serial (Si Aplica)\nK1T304006996\nEquipo última milla (Kit)\nAP Outdoor Cambium WBAHO2FN5MGL\n"
+        visita = "Serial (Si Aplica)\nEquipo última milla\n(Kit)\nStarlink\nKIT304006996\nAP Outdoor\nCambium\n" \
+                 "WBAH02FN5MGL\nOBSERVACIONES (Letra Legible):\nSin novedad.\n"
+        res = ResultadoSede(info={"id": "1"})
+        for archivo, tipo, fecha in (("A.pdf", "ALCANCE", "23-04-2025"), ("V.pdf", "VISITA", "19-03-2026")):
+            res.filas.append({"NOMBRE_NORMALIZADO": archivo, "TIPO_ACTA": tipo, "FECHA_ACTA": fecha,
+                              "TIPO_SOPORTE": "SOPORTE_TECNICO", "HASH_SHA256": archivo})
+        _tablas_equipos(res, REGLAS, {"A.pdf": alcance, "V.pdf": visita}, ocr={"A.pdf"})
+        final = {f[0]: f for f in res.final}
+        self.assertEqual(final["Equipo última milla (Kit)"][3], "KIT304006996")
+        self.assertIn("el OCR leyó K1T304006996", final["Equipo última milla (Kit)"][10])
+        self.assertEqual(final["AP Outdoor"][3], "WBAH02FN5MGL")
+        self.assertNotIn("Sin identificar", final)
 
     def test_sede_con_mas_equipos_de_los_normales(self):
         from core.proceso import ResultadoSede, _tablas_equipos

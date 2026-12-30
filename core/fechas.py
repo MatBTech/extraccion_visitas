@@ -166,12 +166,19 @@ def tesseract_listo() -> str:
     return "" if "spa" in idiomas else "Tesseract no tiene el idioma español (spa)"
 
 
+MINIMO_NATIVO = 40  # menos caracteres de texto propio: es un escaneado y se lee con OCR
+
+
+def necesita_ocr(nativo: str) -> bool:
+    return len(nativo.strip()) < MINIMO_NATIVO
+
+
 def texto_pdf(datos: bytes, usar_ocr: bool = True) -> str:
     """Texto del PDF; si casi no tiene (escaneado), el del OCR."""
 
     with fitz.open(stream=datos, filetype="pdf") as doc:
         texto = "\n".join(p.get_text() for p in doc)
-    return ocr_pdf(datos) if usar_ocr and len(texto.strip()) < 40 else texto
+    return ocr_pdf(datos) if usar_ocr and necesita_ocr(texto) else texto
 
 
 def _fecha_metadatos(doc) -> dict | None:

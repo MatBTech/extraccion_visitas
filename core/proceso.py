@@ -18,8 +18,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from .equipos import (SIN_IDENTIFICAR, _filas_final, cambios_desde_observaciones, comparar, consolidado,
-                      cantidades_declaradas, corregir_equipos, equipos_desde_texto, excel_bytes, informe_bytes,
-                      observaciones_desde_texto, seguir_cambios)
+                      cantidades_declaradas, confirmar_ocr, corregir_equipos, equipos_desde_texto, excel_bytes,
+                      informe_bytes, observaciones_desde_texto, seguir_cambios)
 from .fechas import extraer_fecha_pdf, texto_pdf
 from .texto import clave_carpeta, es_acta, fecha_desde_cadena, fecha_desde_nombre
 
@@ -177,11 +177,13 @@ def _fecha_fila(f: dict):
 
 
 def _tablas_equipos(res: ResultadoSede, reglas: dict, textos: dict[str, str | None] | None = None,
-                    corregidos: dict[str, dict[str, list[str]]] | None = None) -> list[tuple[str, bytes]]:
+                    corregidos: dict[str, dict[str, list[str]]] | None = None,
+                    ocr: set[str] | None = None) -> list[tuple[str, bytes]]:
     """EQUIPOS_<id>.xlsx (equipos del alcance/entrega más reciente + cambios de serial de los soportes)
     e INFORME_<id>.txt (cambios frente a las actas anteriores).
     textos: texto ya extraído de cada acta (modo masivo), para no volver a leer ni hacer OCR.
-    corregidos: por acta, {equipo: [seriales]} escritos a mano en CORRECCIONES.xlsx (modo masivo)."""
+    corregidos: por acta, {equipo: [seriales]} escritos a mano en CORRECCIONES.xlsx (modo masivo).
+    ocr: actas cuyo texto salió del OCR (modo masivo); sus seriales se confirman con las actas digitales."""
     datos = dict(res.archivos)
     textos = dict(textos or {})
 
@@ -211,6 +213,11 @@ def _tablas_equipos(res: ResultadoSede, reglas: dict, textos: dict[str, str | No
             declaradas[nombre] = max(n, declaradas.get(nombre, 0))
     esperado: dict[str, int] = {e["nombre"]: declaradas.get(e["nombre"]) or int(e.get("cantidad", 1))
                                 for e in reglas["equipos"]}
+    # Seriales de las actas digitales de la sede, también la tabla de equipos de la visita: con ellos se
+    # corrigen los que el OCR leyó con letras cambiadas (K1T por KIT, /84 por /R4).
+    referencia = [{**e, "Acta": f["NOMBRE_NORMALIZADO"]} for f in filas
+                  if ocr is not None and f["NOMBRE_NORMALIZADO"] not in ocr and (t := texto(f))
+                  for e in equipos_desde_texto(t, reglas)]
 
     for f in con_equipos:
         archivo = f["NOMBRE_NORMALIZADO"]
@@ -218,6 +225,15 @@ def _tablas_equipos(res: ResultadoSede, reglas: dict, textos: dict[str, str | No
         if (t := texto(f)) is None and not manual:
             continue
         lista = equipos_desde_texto(t, reglas) if t else []
+        if ocr is not None and archivo in ocr and lista:
+            lista = confirmar_ocr(lista, referencia)
+            # Los 'Sin identificar' ya tienen su aviso más abajo.
+            if sin := [e["Serial"] for e in lista if not e["Nota"].startswith("OK") and e["Nombre"] != SIN_IDENTIFICAR]:
+                res.registrar(f"{archivo}: seriales leídos por OCR sin acta digital que los confirme "
+                              f"({', '.join(sin)}): compáralos con el PDF", logging.WARNING)
+            if tomados := [e for e in lista if e["Nota"].startswith("OK:")]:
+                res.registrar(f"{archivo}: {len(tomados)} seriales mal leídos por el OCR se corrigieron con "
+                              f"{', '.join(sorted({e['Tomado de'] for e in tomados}))}")
         if manual:
             lista = corregir_equipos(lista, manual)
         if not lista:

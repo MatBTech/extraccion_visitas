@@ -28,7 +28,7 @@ from collections.abc import Sequence
 from pathlib import Path
 
 from .equipos import _hoja, excel_consolidado
-from .fechas import extraer_fecha_pdf, fecha_desde_texto, ocr_pdf, texto_pdf
+from .fechas import extraer_fecha_pdf, fecha_desde_texto, necesita_ocr, ocr_pdf, texto_pdf
 from .proceso import COLUMNAS, ResultadoSede, _err, _nombre_salida, _tablas_equipos
 from .texto import fecha_desde_cadena, fecha_desde_nombre, normalizar, parsear_sede
 
@@ -374,7 +374,7 @@ def procesar_pdf(ruta: Path, base: Path, estado: Estado, municipios: Municipios)
     (estado.dir / "pdfs" / f"{sha}.pdf").write_bytes(datos)  # se mueve a su sede en reorganizar()
     if id_nombre and id_nombre != sede_id and not corr.get("id"):
         rec["aviso"] = f"el nombre indica la sede {id_nombre} y la carpeta la {sede_id}: se usó la carpeta"
-    rec.update(estado="ACTA", tipo=tipo, id=sede_id, dane=dane,
+    rec.update(estado="ACTA", tipo=tipo, id=sede_id, dane=dane, ocr=necesita_ocr(nativo),
                municipio=municipio, municipio_oficial=reconocido,
                sede=corr.get("sede") or sede_desde_texto(texto) or de_carpeta.get("nombre", ""),
                fecha=fecha.isoformat() if fecha else "", fuente_fecha=fuente_f, ubicacion="")
@@ -398,7 +398,7 @@ def _agrupar(actas: list[dict]) -> dict[str, list[dict]]:
     por_dane, por_nombre = collections.defaultdict(set), collections.defaultdict(set)
 
     def nombre(r):  # con el municipio o la sede sin leer no se puede comparar
-        return (clave_municipio(r["municipio"]), r["sede"]) if r["municipio"] and r["sede"] else None
+        return (clave_municipio(r["municipio"]), _clave_sede(r["sede"])) if r["municipio"] and r["sede"] else None
 
     for r in actas:
         if r["id"]:
@@ -434,6 +434,26 @@ def _unificar_no_reconocidos(actas: list[dict]) -> None:
 def _mas_comun(valores: list[str]) -> str:
     valores = [v for v in valores if v]
     return collections.Counter(valores).most_common(1)[0][0] if valores else ""
+
+
+_ARTICULOS = {"EL", "LA", "LOS", "LAS", "DE", "DEL"}
+
+
+def _clave_sede(nombre: str) -> str:
+    """'C. E. R CHOCO' = 'C.E.R. EL CHOCO': sin tildes, puntuación, espacios ni artículos."""
+    return "".join(p for p in re.findall(r"[A-Z0-9]+", normalizar(nombre)) if p not in _ARTICULOS)
+
+
+def _nombre_sede(grupo: list[dict]) -> tuple[str, set[str]]:
+    """Nombre de la sede y, si de verdad difieren, una versión de cada nombre distinto. Los leídos de un PDF
+    digital mandan: los del OCR traen letras cambiadas ('CENTRO ENVCAAR VO DUYEN')."""
+    leidos = [r["sede"] for r in grupo if r["sede"]]
+    confiables = [r["sede"] for r in grupo if r["sede"] and not r.get("ocr")] or leidos
+    if not confiables:
+        return "", set()
+    clave = _mas_comun([_clave_sede(n) for n in confiables])
+    variantes = {_clave_sede(n): n for n in confiables}
+    return _mas_comun([n for n in leidos if _clave_sede(n) == clave]), set(variantes.values())
 
 
 def _mover(estado: Estado, r: dict, carpeta: Path, info: dict) -> None:
@@ -487,7 +507,7 @@ def reorganizar(estado: Estado, reglas: dict) -> dict:
         oficiales = [r["municipio"] for r in grupo if r["municipio_oficial"]]
         municipio = _mas_comun(oficiales) or _mas_comun([r["municipio"] for r in grupo])
         sede_id = grupo[0]["id_final"]
-        nombre = _mas_comun([r["sede"] for r in grupo])
+        nombre, nombres = _nombre_sede(grupo)
         revisar = []
         if not sede_id:
             revisar.append("sin ID en el nombre de los archivos")
@@ -497,9 +517,10 @@ def reorganizar(estado: Estado, reglas: dict) -> dict:
             revisar.append("municipio no encontrado en las actas")
         elif not oficiales:
             revisar.append(f"municipio '{municipio}' no está en la lista oficial")
-        if len(distintos := {r["municipio"] for r in grupo if r["municipio"]}) > 1:
+        # Con un municipio oficial, uno ilegible del OCR ('A8E PP EH') no se usa ni es un conflicto.
+        if len(distintos := set(oficiales) or {r["municipio"] for r in grupo if r["municipio"]}) > 1:
             revisar.append("las actas indican municipios distintos: " + ", ".join(sorted(distintos)))
-        if len(nombres := {r["sede"] for r in grupo if r["sede"]}) > 1:
+        if len(nombres) > 1:
             revisar.append("las actas indican nombres de sede distintos: " + ", ".join(sorted(nombres)))
         revisar += [f"{r['archivo']}: sin fecha" for r in grupo if not r["fecha"]]
         revisar += [f"{r['archivo']}: {r['aviso']}" for r in grupo if r.get("aviso")]
@@ -514,7 +535,7 @@ def reorganizar(estado: Estado, reglas: dict) -> dict:
                 p.append("municipio no encontrado: escribe el Municipio")
             elif not oficiales:
                 p.append(f"municipio '{municipio}' no está en la lista oficial: revisa el Municipio sugerido")
-            elif r["municipio"] and r["municipio"] != municipio:
+            elif r["municipio_oficial"] and r["municipio"] != municipio:
                 p.append(f"municipio distinto al de las otras actas de la sede ({municipio}): corrige el Municipio")
             if len(nombres) > 1 and r["sede"]:  # todas: en un empate el elegido puede ser el mal leído por OCR
                 p.append(f"las actas de la sede traen nombres distintos ({' / '.join(sorted(nombres))}): "
@@ -561,7 +582,8 @@ def reorganizar(estado: Estado, reglas: dict) -> dict:
                         HASH_SHA256=r["sha"], ESTADO="OK")
             res.filas.append(fila)
 
-        archivos = dict(_tablas_equipos(res, reglas, textos, corregidos)) if nombres_equipos else {}
+        ocr = {a for a, r in por_archivo.items() if r.get("ocr")}
+        archivos = dict(_tablas_equipos(res, reglas, textos, corregidos, ocr)) if nombres_equipos else {}
         for archivo, problemas in res.por_corregir.items():  # seriales que faltan: columnas de equipos
             _por_corregir(correcciones, por_archivo[archivo], problemas)
         revisar += res.avisos  # equipos sin serial legible, cambios de serial dudosos, actas ilegibles

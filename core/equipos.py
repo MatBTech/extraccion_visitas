@@ -11,6 +11,7 @@ y saca los equipos a los que se les cambió el serial (sale X, entra Y).
 from __future__ import annotations
 
 import datetime as dt
+import difflib
 import io
 import re
 import unicodedata
@@ -99,10 +100,44 @@ def cantidades_declaradas(texto: str, reglas: dict) -> dict[str, int]:
     cabecera = texto[:ini.start()] if ini else ""
     salida = {}
     for e in reglas["equipos"]:
-        # El formato viejo dice 'Router (MARCA)  1' o 'AP Indoor MARCA  1'.
-        m = re.search(re.escape(e["nombre"]) + r"\s*(?:\(?MARCA\)?)?\s+(\d{1,2})(?!\d)", cabecera, re.IGNORECASE)
+        # El formato viejo dice 'Router (MARCA)  1' o 'AP Indoor MARCA  1'. La cantidad va sola en la línea
+        # siguiente (PDF digital): en el OCR las columnas se mezclan y un '1' a mano sale como '4'.
+        m = re.search(re.escape(e["nombre"]) + r"[^\S\n]*(?:\(?MARCA\)?)?[^\S\n]*\n\s*(\d{1,2})[^\S\n]*$",
+                      cabecera, re.IGNORECASE | re.MULTILINE)
         if m and int(m.group(1)) > 0:
             salida[e["nombre"]] = int(m.group(1))
+    return salida
+
+
+_PARECIDOS = str.maketrans("ODQILBSGZ", "000118562")  # letras que el OCR confunde con números
+PARECIDO_MINIMO = 0.85  # alcance escaneado vs. visita digital: 0.88-1.00; seriales a mano mal leídos: <= 0.77
+
+
+def _parecido(a: str, b: str) -> float:
+    return difflib.SequenceMatcher(None, a.upper().translate(_PARECIDOS), b.upper().translate(_PARECIDOS)).ratio()
+
+
+def confirmar_ocr(lista: list[dict], referencia: list[dict]) -> list[dict]:
+    """Seriales leídos por OCR contra los de las actas digitales de la misma sede (referencia: filas con
+    'Acta', p. ej. la tabla de la visita). Uno casi igual a un solo serial digital toma ese serial (y su
+    equipo, si el OCR no lo reconoció); los demás quedan con la nota de compararlos con el PDF."""
+    usados, salida = set(), []
+    for e in lista:
+        puntajes = sorted(((_parecido(e["Serial"], r["Serial"]), i) for i, r in enumerate(referencia)
+                           if i not in usados), reverse=True)
+        # Los 2 Puntos PoE se parecen entre sí (0.91): solo si uno gana con claridad.
+        if puntajes and puntajes[0][0] >= PARECIDO_MINIMO and (len(puntajes) == 1 or
+                                                                puntajes[0][0] - puntajes[1][0] >= 0.05):
+            usados.add(puntajes[0][1])
+            r = referencia[puntajes[0][1]]
+            nota = "OK" if r["Serial"] == e["Serial"] else f"OK: el OCR leyó {e['Serial']}; se tomó el de {r['Acta']}"
+            salida.append({**e, "Serial": r["Serial"], "Nota": nota, "Tomado de": r["Acta"],
+                           "Nombre": r["Nombre"] if r["Nombre"] != SIN_IDENTIFICAR else e["Nombre"],
+                           # La marca de su fila en el acta: en la visita las observaciones van en medio de
+                           # la tabla y una marca citada allí ('el equipo Mikrotik') se pega al siguiente.
+                           "Marca": r["Marca"] if e["Nombre"] == SIN_IDENTIFICAR else e["Marca"]})
+        else:
+            salida.append({**e, "Nota": "leído por OCR, puede tener letras mal leídas: compáralo con el PDF"})
     return salida
 
 
@@ -269,7 +304,8 @@ def consolidado(actual: dict | None, cambios: list[dict], faltan: list[str] = ()
             serial = cambios[i]["Serial retirado"]
         hist = atras
         final = adelante(e["Serial"], e["Nombre"], hist)
-        filas.append(fila(e["Nombre"], e["Marca"], f"{actual['tipo']} {_txt(actual['fecha'])}", hist, final))
+        filas.append({**fila(e["Nombre"], e["Marca"], f"{actual['tipo']} {_txt(actual['fecha'])}", hist, final),
+                      "Nota": e.get("Nota", "")})
     for nombre in faltan if actual else []:  # equipos sin serial legible en el acta base: van con nota
         filas.append({**fila(nombre, "", f"{actual['tipo']} {_txt(actual['fecha'])}", [], ""), "Falta": True})
     for i, c in enumerate(cambios):
@@ -302,9 +338,12 @@ def _filas_final(filas: list[dict]) -> list[list]:
             revisar.append("no se leyó su serial en el acta: revisar el PDF")
         if f["Equipo"] == SIN_IDENTIFICAR:
             revisar.append("no se reconoció qué equipo es: revisar el PDF")
+        nota = f.get("Nota") or "OK"  # serial leído por OCR: confirmado con un acta digital o por revisar
+        if not nota.startswith("OK"):
+            revisar.append(nota)
         salida.append([f["Equipo"], f["Marca"], f["Base"], f["Original"], f["Actual"], estado, n,
                        _txt(h[-1]["Fecha"]) if h else "", h[-1]["Acta"] if h else "", historial,
-                       "; ".join(revisar) if revisar else "OK"])
+                       "; ".join(revisar) if revisar else nota])
     return salida
 
 
